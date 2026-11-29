@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../gen_l10n/app_localizations.dart';
+import '../ui/app_theme_colors.dart';
 
 class MigrationGuideModal extends StatefulWidget {
   const MigrationGuideModal({super.key});
@@ -18,7 +19,7 @@ class MigrationGuideModal extends StatefulWidget {
         return Dialog(
           // ↘ ほぼ全画面に近づける（上下の余白を小さく）
           insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-          backgroundColor: Colors.white,
+          backgroundColor: AppThemeColors.surface(context, Colors.white),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
@@ -108,8 +109,8 @@ class _MigrationGuideModalState extends State<MigrationGuideModal> {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(16),
-        color: Colors.grey.shade50,
-        border: Border.all(color: Colors.grey.shade300),
+        color: AppThemeColors.surface(context, Colors.grey.shade50),
+        border: Border.all(color: AppThemeColors.border(context, Colors.grey.shade300)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -198,7 +199,7 @@ class _MigrationGuideModalState extends State<MigrationGuideModal> {
               // ),
             Text(
                 t.migrationGuideIntro,
-                style: const TextStyle(fontSize: 14, color: Colors.black87),
+                style: TextStyle(fontSize: 14, color: AppThemeColors.primary(context, Colors.black87)),
                 ),
               const SizedBox(height: 16),
 

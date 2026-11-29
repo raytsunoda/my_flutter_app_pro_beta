@@ -6,6 +6,7 @@ import 'package:my_flutter_app_pro/widgets/radar_chart_widget.dart';
 import '../utils/history_data.dart';
 import '../gen_l10n/app_localizations.dart';
 import '../services/ai_comment_service.dart';
+import '../ui/app_theme_colors.dart';
 
 
 /// ---- レーダー用スコア算出：CSV優先（空のときだけ簡易計算にフォールバック）----
@@ -296,7 +297,7 @@ class _OneDayViewState extends State<OneDayView> {
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     decoration: BoxDecoration(
-                      border: Border.all(color: Colors.purple),
+                      border: Border.all(color: AppThemeColors.adaptive(context, Colors.purple, Colors.purple.shade200)),
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(dateStr),

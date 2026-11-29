@@ -7,6 +7,7 @@ import 'package:my_flutter_app_pro/widgets/safety_notice.dart';
 import 'package:my_flutter_app_pro/ui/common_error_dialog.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../gen_l10n/app_localizations.dart';
+import '../ui/app_theme_colors.dart';
 
 
 
@@ -175,7 +176,7 @@ class _PaywallSheetState extends State<PaywallSheet> {
                   mode == PaywallMode.enable
                       ? t.paywallDescEnable(monthlyPrice, yearlyPrice)
                       : t.paywallDescManage,
-                  style: TextStyle(color: Colors.black.withValues(alpha: 0.7)),
+                  style: TextStyle(color: AppThemeColors.secondary(context, Colors.black.withValues(alpha: 0.7))),
                 ),
 
 
@@ -191,7 +192,7 @@ class _PaywallSheetState extends State<PaywallSheet> {
                   style: TextStyle(
                     fontSize: 13,
                     height: 1.35,
-                    color: Colors.black.withValues(alpha: 0.65),
+                    color: AppThemeColors.secondary(context, Colors.black.withValues(alpha: 0.65)),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -247,7 +248,7 @@ class _PaywallSheetState extends State<PaywallSheet> {
                           // ),
                       child: Text(
                             t.paywallLinkTerms,
-                            style: const TextStyle(fontSize: 12, color: Colors.blue, decoration: TextDecoration.underline),
+                            style: TextStyle(fontSize: 12, color: AppThemeColors.adaptive(context, Colors.blue, Colors.blue.shade200), decoration: TextDecoration.underline),
                           ),
                         ),
                         const SizedBox(width: 16),
@@ -271,7 +272,7 @@ class _PaywallSheetState extends State<PaywallSheet> {
                           // ),
                           child: Text(
                             t.paywallLinkPrivacy,
-                            style: const TextStyle(fontSize: 12, color: Colors.blue, decoration: TextDecoration.underline),
+                            style: TextStyle(fontSize: 12, color: AppThemeColors.adaptive(context, Colors.blue, Colors.blue.shade200), decoration: TextDecoration.underline),
                           ),
                         ),
                       ],
@@ -383,7 +384,7 @@ class _PaywallSheetState extends State<PaywallSheet> {
                           // style: TextStyle(color: Colors.green))
                 ? Text(
                       t.paywallPurchaseVerified,
-                      style: const TextStyle(color: Colors.green),
+                      style: TextStyle(color: AppThemeColors.adaptive(context, Colors.green, Colors.green.shade300)),
                     )
                 : const SizedBox.shrink(),
                     ),

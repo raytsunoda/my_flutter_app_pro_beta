@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:intl/intl.dart';
+import '../ui/app_theme_colors.dart';
 
 class OneWeekChart extends StatelessWidget {
   final List<List<dynamic>> csvData;
@@ -89,8 +90,8 @@ class OneWeekChart extends StatelessWidget {
                 gridData: FlGridData(show: true, drawVerticalLine: false),
                 borderData: FlBorderData(
                   show: true,
-                  border: const Border(
-                    bottom: BorderSide(color: Colors.black, width: 1),
+                  border: Border(
+                    bottom: BorderSide(color: AppThemeColors.border(context, Colors.black), width: 1),
                     left: BorderSide.none,
                     top: BorderSide.none,
                     right: BorderSide.none,

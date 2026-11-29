@@ -3,6 +3,7 @@ import '../services/ai_comment_service.dart';
 import 'package:my_flutter_app_pro/ui/common_error_dialog.dart';
 import 'package:my_flutter_app_pro/l10n/strings.dart';
 import '../services/purchase_service.dart';
+import '../ui/app_theme_colors.dart';
 
 class AiCommentHistoryScreen extends StatefulWidget {
   final int initialTab;
@@ -270,7 +271,7 @@ class _AiCommentHistoryScreenState extends State<AiCommentHistoryScreen>
       padding: const EdgeInsets.all(14),
       margin: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: AppThemeColors.surface(context, Colors.white),
         borderRadius: BorderRadius.circular(14),
         boxShadow: const [
           BoxShadow(
@@ -290,9 +291,9 @@ class _AiCommentHistoryScreenState extends State<AiCommentHistoryScreen>
               const SizedBox(width: 6),
               Text(
                 kind,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 13,
-                  color: Colors.black54,
+                  color: AppThemeColors.secondary(context, Colors.black54),
                   fontWeight: FontWeight.w500,
                 ),
               ),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'dart:math';
+import '../ui/app_theme_colors.dart';
 
 class RadarChartWidget extends StatelessWidget {
   final List<String> labels;
@@ -15,7 +16,16 @@ class RadarChartWidget extends StatelessWidget {
   Widget build(BuildContext context) {
     return CustomPaint(
       size: const Size(320, 320),
-      painter: _RadarChartPainter(labels: labels, scores: scores),
+      painter: _RadarChartPainter(
+        labels: labels,
+        scores: scores,
+        labelColor: AppThemeColors.primary(context, Colors.black),
+        gridColor: AppThemeColors.adaptive(
+          context,
+          Colors.black.withValues(alpha: 0.15),
+          Theme.of(context).colorScheme.outline,
+        ),
+      ),
     );
   }
 }
@@ -24,7 +34,15 @@ class _RadarChartPainter extends CustomPainter {
   final List<String> labels;
   final List<double> scores;
 
-  _RadarChartPainter({required this.labels, required this.scores});
+  final Color labelColor;
+  final Color gridColor;
+
+  _RadarChartPainter({
+    required this.labels,
+    required this.scores,
+    required this.labelColor,
+    required this.gridColor,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -33,7 +51,7 @@ class _RadarChartPainter extends CustomPainter {
     final angleStep = 2 * pi / labels.length;
 
     final Paint gridPaint = Paint()
-      ..color = Colors.black.withValues(alpha: 0.15)
+      ..color = gridColor
       ..style = PaintingStyle.stroke;
 
     final Paint fillPaint = Paint()
@@ -72,7 +90,7 @@ class _RadarChartPainter extends CustomPainter {
       final textPainter = TextPainter(
         text: TextSpan(
           text: '${labels[i]}\n${score.toStringAsFixed(0)}',
-          style: const TextStyle(fontSize: 12, color: Colors.black),
+          style: TextStyle(fontSize: 12, color: labelColor),
         ),
         textAlign: TextAlign.center,
         textDirection: TextDirection.ltr,

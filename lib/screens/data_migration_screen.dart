@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'package:my_flutter_app_pro/services/legacy_import_service.dart';
+import '../ui/app_theme_colors.dart';
 
 class DataMigrationScreen extends StatefulWidget {
   const DataMigrationScreen({super.key});
@@ -97,7 +98,7 @@ class _DataMigrationScreenState extends State<DataMigrationScreen> {
               },
             ),
             const SizedBox(height: 16),
-            Text(_status, style: const TextStyle(color: Colors.grey)),
+            Text(_status, style: TextStyle(color: AppThemeColors.secondary(context, Colors.grey))),
           ],
         ),
       ),

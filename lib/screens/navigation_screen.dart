@@ -21,6 +21,7 @@ import 'package:my_flutter_app_pro/screens/favorite_words_screen.dart';
 
 import '../gen_l10n/app_localizations.dart';
 import 'package:my_flutter_app_pro/config/purchase_config.dart';
+import '../ui/app_theme_colors.dart';
 
 
 class NavigationScreen extends StatefulWidget {
@@ -409,7 +410,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
               //  "※ 長押しで説明を表示します",
                 t.navLongPressHint,
 
-                style: TextStyle(fontSize: 14, color: Colors.grey),
+                style: TextStyle(fontSize: 14, color: AppThemeColors.secondary(context, Colors.grey)),
               ),
             ),
             const SizedBox(height: 10),

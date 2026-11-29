@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'; // for HapticFeedback
 import 'package:intl/intl.dart';
 import '../gen_l10n/app_localizations.dart';
+import '../ui/app_theme_colors.dart';
 
 enum PeriodKind { week, fourWeeks, year }
 
@@ -244,10 +245,10 @@ class _PeriodChartsScreenState extends State<PeriodChartsScreen> with SingleTick
             padding: const EdgeInsets.only(left: 8, bottom: 4),
             child: Text(
               title,
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
-                  color: Colors.black87),
+                  color: AppThemeColors.primary(context, Colors.black87)),
             ),
           ),
           SizedBox(
@@ -299,7 +300,7 @@ class _PeriodChartsScreenState extends State<PeriodChartsScreen> with SingleTick
                 borderData: FlBorderData(
                   show: true,
                   border: Border(
-                    bottom: BorderSide(color: Colors.grey.shade400, width: 1),
+                    bottom: BorderSide(color: AppThemeColors.border(context, Colors.grey.shade400), width: 1),
                     left: BorderSide.none,
                     right: BorderSide.none,
                     top: BorderSide.none,
@@ -355,7 +356,7 @@ class _PeriodChartsScreenState extends State<PeriodChartsScreen> with SingleTick
           child: Text(
             periodText,
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+            style: TextStyle(fontSize: 12, color: AppThemeColors.secondary(context, Colors.grey.shade700)),
           ),
         ),
       );
@@ -365,7 +366,7 @@ class _PeriodChartsScreenState extends State<PeriodChartsScreen> with SingleTick
     //   final text = _swipeHint();
   Widget _hintBar(AppLocalizations t) {
     final text = _swipeHint(t);
-    final iconColor = Colors.grey.shade600;
+    final iconColor = AppThemeColors.secondary(context, Colors.grey.shade600);
       return Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
         child: Row(

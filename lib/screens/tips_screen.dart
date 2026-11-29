@@ -2,6 +2,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:my_flutter_app_pro/utils/csv_loader.dart';
 import 'package:my_flutter_app_pro/gen_l10n/app_localizations.dart';
+import '../ui/app_theme_colors.dart';
 
 class TipsScreen extends StatefulWidget {
   const TipsScreen({super.key});
@@ -229,12 +230,7 @@ class _TipsScreenState extends State<TipsScreen> {
   }
 
   Color _colorForStep(int step) {
-    return switch (step) {
-      0 => Colors.red.shade100,
-      1 => Colors.blue.shade100,
-      2 => Colors.green.shade100,
-      _ => Colors.grey.shade200,
-    };
+    return AppThemeColors.tipCard(context, step);
   }
 
   @override
@@ -242,11 +238,13 @@ class _TipsScreenState extends State<TipsScreen> {
     final t = AppLocalizations.of(context)!;
 
     return Scaffold(
-      backgroundColor: Colors.lightBlue.shade50,
+      backgroundColor: AppThemeColors.isDark(context)
+          ? Theme.of(context).scaffoldBackgroundColor
+          : Colors.lightBlue.shade50,
       appBar: AppBar(
         //title: const Text('気持ちが少し楽になるヒント'),
         title: Text(t.tipsTitle),
-        backgroundColor: Colors.teal.shade400,
+        backgroundColor: AppThemeColors.adaptive(context, Colors.teal.shade400, Colors.teal.shade800),
       ),
       body: _currentTips.isEmpty
           ? const Center(child: CircularProgressIndicator())
@@ -280,8 +278,8 @@ class _TipsScreenState extends State<TipsScreen> {
                 //  Text('No.${tip['No.'] ?? '-'}',
                 //  Text('${t.tipsNoPrefix}${tip['No.'] ?? '-'}',
                   Text('${t.tipsNoPrefix}${tip['id'] ?? tip['No.'] ?? '-'}',
-                    style: const TextStyle(
-                          fontSize: 12, color: Colors.grey)),
+                    style: TextStyle(
+                          fontSize: 12, color: AppThemeColors.secondary(context, Colors.grey))),
                   const SizedBox(height: 8),
                   Text(
                     _textForStep(tip, step),
@@ -305,7 +303,7 @@ class _TipsScreenState extends State<TipsScreen> {
                       },
                       style: TextStyle(
                         fontSize: 12,
-                        color: Colors.teal.shade600,
+                        color: AppThemeColors.adaptive(context, Colors.teal.shade600, Colors.teal.shade200),
                       ),
                     ),
                   ),
@@ -324,7 +322,7 @@ class _TipsScreenState extends State<TipsScreen> {
           label: Text(t.tipsNext3),
           style: ElevatedButton.styleFrom(
             minimumSize: const Size.fromHeight(52),
-            backgroundColor: Colors.teal.shade400,
+            backgroundColor: AppThemeColors.adaptive(context, Colors.teal.shade400, Colors.teal.shade800),
             foregroundColor: Colors.white,
           ),
           onPressed: () => setState(_shuffleAndPick),

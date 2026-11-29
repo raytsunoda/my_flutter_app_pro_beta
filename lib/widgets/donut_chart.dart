@@ -1,6 +1,7 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import '../gen_l10n/app_localizations.dart';
+import '../ui/app_theme_colors.dart';
 
 class DonutChart extends StatelessWidget {
   final double happinessLevel;
@@ -30,7 +31,7 @@ class DonutChart extends StatelessWidget {
               ),
               PieChartSectionData(
                 value: 100 - percentage.toDouble(),
-                color: Colors.grey.shade300,
+                color: AppThemeColors.adaptive(context, Colors.grey.shade300, Colors.grey.shade700),
                 radius: 30,
                 showTitle: false,
               ),

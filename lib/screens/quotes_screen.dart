@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:my_flutter_app_pro/widgets/load_more_button.dart';
 import '../gen_l10n/app_localizations.dart';
 import 'package:my_flutter_app_pro/utils/csv_loader.dart';
+import '../ui/app_theme_colors.dart';
 
 class QuotesScreen extends StatefulWidget {
   const QuotesScreen({super.key});
@@ -268,7 +269,7 @@ class _QuotesScreenState extends State<QuotesScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('No.$id', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                          Text('No.$id', style: TextStyle(fontSize: 12, color: AppThemeColors.secondary(context, Colors.grey))),
                           const SizedBox(height: 8),
                           if (state == 0)
                             Text('・$messageText')
@@ -278,7 +279,7 @@ class _QuotesScreenState extends State<QuotesScreen> {
                           Text(
                             //state == 0 ? '🔵 タップして解説を見る' : '🔵 タップして名言に戻る',
                             state == 0 ? t.tipsTapToExplanation : t.tipsBackToQuote,
-                            style: const TextStyle(color: Colors.blue),
+                            style: TextStyle(color: AppThemeColors.adaptive(context, Colors.blue, Colors.blue.shade200)),
                           ),
                         ],
                       ),

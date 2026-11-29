@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:my_flutter_app_pro/utils/csv_loader.dart';
 import '../gen_l10n/app_localizations.dart';
 import 'package:flutter/services.dart';
+import '../ui/app_theme_colors.dart';
 
 class FavoriteWordsScreen extends StatefulWidget {
   const FavoriteWordsScreen({super.key});
@@ -143,9 +144,9 @@ class _FavoriteWordsScreenState extends State<FavoriteWordsScreen> {
       child: Text(
        // "長押しでコピーできます",
         t.favoriteCopyHint,
-        style: const TextStyle(
+        style: TextStyle(
           fontSize: 12,
-          color: Colors.black54,
+          color: AppThemeColors.secondary(context, Colors.black54),
         ),
       ),
     ),
@@ -208,7 +209,7 @@ class _FavoriteWordsScreenState extends State<FavoriteWordsScreen> {
               margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               elevation: 0,
-              color: const Color(0xFFF7F4FB),
+              color: AppThemeColors.adaptive(context, const Color(0xFFF7F4FB), const Color(0xFF2B2535)),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 child: Column(
@@ -233,9 +234,9 @@ class _FavoriteWordsScreenState extends State<FavoriteWordsScreen> {
                             children: [
                               Text(
                                 date,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 14,
-                                  color: Colors.black54,
+                                  color: AppThemeColors.secondary(context, Colors.black54),
                                 ),
                               ),
                               const SizedBox(height: 8),

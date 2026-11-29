@@ -12,6 +12,7 @@ import 'package:my_flutter_app_pro/widgets/safety_notice.dart';
 import 'dart:async';
 import 'package:my_flutter_app_pro/utils/csv_loader.dart';
 import 'package:my_flutter_app_pro/l10n/strings.dart';
+import '../ui/app_theme_colors.dart';
 
 
 DateTime _computePrevMonthEnd(DateTime latestDate) {
@@ -433,7 +434,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
       padding: const EdgeInsets.all(12),
       margin: const EdgeInsets.symmetric(vertical: 6),
       decoration: BoxDecoration(
-        color: const Color(0xFFE8F5E9),
+        color: AppThemeColors.adaptive(context, const Color(0xFFE8F5E9), const Color(0xFF23382D)),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Text(
@@ -503,22 +504,22 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF4F0FA),
+                  color: AppThemeColors.adaptive(context, const Color(0xFFF4F0FA), const Color(0xFF2B2535)),
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
-                    color: const Color(0xFF6A5AE0),
+                    color: AppThemeColors.adaptive(context, const Color(0xFF6A5AE0), const Color(0xFFC4B5FD)),
                     width: 2,
                   ),
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.star_border, color: Colors.deepPurple),
+                    Icon(Icons.star_border, color: AppThemeColors.adaptive(context, Colors.deepPurple, const Color(0xFFC4B5FD))),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         s.saveFavoriteWord,
-                        style: const TextStyle(
-                          color: Colors.deepPurple,
+                        style: TextStyle(
+                          color: AppThemeColors.adaptive(context, Colors.deepPurple, const Color(0xFFC4B5FD)),
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -587,9 +588,9 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: AppThemeColors.surface(context, Colors.white),
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.grey.shade300),
+              border: Border.all(color: AppThemeColors.border(context, Colors.grey.shade300)),
               boxShadow: [
                 BoxShadow(
                   color: Colors.black.withOpacity(0.06),
@@ -642,7 +643,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
                    //   '※ 週次：生成は毎週月曜10:00。今日は保存済みの内容のみ表示します。',
                       s.weeklyNote,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Colors.black54,
+                        color: AppThemeColors.secondary(context, Colors.black54),
                       ),
                     ),
                   ),
@@ -685,7 +686,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
                    //   '※ 月次：生成は毎月1日10:00。今日は保存済みの内容のみ表示します。',
                       s.monthlyNote,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Colors.black54,
+                        color: AppThemeColors.secondary(context, Colors.black54),
                       ),
                     ),
                   ),
@@ -885,42 +886,44 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
 }
 
 Widget aiCard(String title, String text) {
-  return Container(
-    width: double.infinity,
-    margin: const EdgeInsets.symmetric(vertical: 8),
-    padding: const EdgeInsets.all(16),
-    decoration: BoxDecoration(
-      color: const Color(0xFFF5F7FB),
-      borderRadius: BorderRadius.circular(14),
-      border: Border.all(color: const Color(0xFFE0E0E0)),
-      boxShadow: [
-        BoxShadow(
-          color: Colors.black.withOpacity(0.05),
-          blurRadius: 6,
-          offset: const Offset(0, 2),
-        ),
-      ],
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          title,
-          style: const TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-            color: Color(0xFF333333),
+  return Builder(
+    builder: (context) => Container(
+      width: double.infinity,
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppThemeColors.surface(context, const Color(0xFFF5F7FB)),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppThemeColors.border(context, const Color(0xFFE0E0E0))),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.05),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
           ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          text,
-          style: const TextStyle(
-            fontSize: 15,
-            height: 1.5,
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: AppThemeColors.primary(context, const Color(0xFF333333)),
+            ),
           ),
-        ),
-      ],
+          const SizedBox(height: 8),
+          Text(
+            text,
+            style: const TextStyle(
+              fontSize: 15,
+              height: 1.5,
+            ),
+          ),
+        ],
+      ),
     ),
   );
 }

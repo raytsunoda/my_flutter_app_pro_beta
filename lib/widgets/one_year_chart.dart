@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:intl/intl.dart';
 import '../utils/history_data.dart';
+import '../ui/app_theme_colors.dart';
 
 class OneYearChart extends StatelessWidget {
   final List<List<dynamic>> csvData;
@@ -104,22 +105,22 @@ class OneYearChart extends StatelessWidget {
                   verticalInterval: 28,
                   getDrawingVerticalLine: (value) {
                     return FlLine(
-                      color: Colors.grey.withAlpha((0.2 * 255).toInt()),
+                      color: AppThemeColors.adaptive(context, Colors.grey.withAlpha((0.2 * 255).toInt()), Theme.of(context).colorScheme.outlineVariant),
                       strokeWidth: 0.5,
                     );
                   },
                   getDrawingHorizontalLine: (value) {
                     return FlLine(
-                      color: Colors.grey.withAlpha((0.2 * 255).toInt()),
+                      color: AppThemeColors.adaptive(context, Colors.grey.withAlpha((0.2 * 255).toInt()), Theme.of(context).colorScheme.outlineVariant),
                       strokeWidth: 0.5,
                     );
                   },
                 ),
                 borderData: FlBorderData(
                   show: true,
-                  border: const Border(
+                  border: Border(
                     bottom: BorderSide(
-                      color: Colors.black,
+                      color: AppThemeColors.border(context, Colors.black),
                       width: 1.0,
                     ),
                     left: BorderSide.none,

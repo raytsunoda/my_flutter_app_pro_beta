@@ -10,6 +10,7 @@ import '../gen_l10n/app_localizations.dart';
 //import 'package:flutter_gen/gen_l10n/app_localizations.dart';
 import '../services/ai_comment_service.dart';
 import 'dart:async';
+import '../ui/app_theme_colors.dart';
 
 
 class ManualInputView extends StatefulWidget {
@@ -818,14 +819,14 @@ class _ManualInputViewState extends State<ManualInputView> {
 
                 style: TextStyle(
                   fontSize: 16,
-                  color: Colors.black87,
+                  color: AppThemeColors.primary(context, Colors.black87),
                   fontWeight: FontWeight.w600,
                 ),
               ),
               SizedBox(height: 6),
               Text(
                 t.aiAnalyzing,
-                style: const TextStyle(fontSize: 13, color: Colors.black54),
+                style: TextStyle(fontSize: 13, color: AppThemeColors.secondary(context, Colors.black54)),
               ),
 
             ],
