@@ -1161,7 +1161,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                                 Text(label,
                                                     maxLines: 1,
                                                     overflow: TextOverflow.ellipsis,
-                                                    style: const TextStyle(color: Colors.black54)),
+                                                    style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? Theme.of(context).colorScheme.onSurfaceVariant : Colors.black54)),
                                                 const SizedBox(height: 2),
                                                 Text(val.isEmpty ? notEntered : val, softWrap: true),
                                               ],
@@ -1178,7 +1178,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                                 Text(label,
                                                     maxLines: 1,
                                                     overflow: TextOverflow.ellipsis,
-                                                    style: const TextStyle(color: Colors.black54)),
+                                                    style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? Theme.of(context).colorScheme.onSurfaceVariant : Colors.black54)),
                                                 const SizedBox(width: 8),
                                                 Expanded(child: Text(val.isEmpty ? '—' : val)),
                                               ],
@@ -1868,7 +1868,7 @@ class _AiRegeneratePanelState extends State<_AiRegeneratePanel> {
           ],
         ),
         const SizedBox(height: 4),
-        Text(hint, style: const TextStyle(fontSize: 12, color: Colors.black54)),
+        Text(hint, style: TextStyle(fontSize: 12, color: Theme.of(context).brightness == Brightness.dark ? Theme.of(context).colorScheme.onSurfaceVariant : Colors.black54)),
 
         const SizedBox(height: 12),
         Row(
