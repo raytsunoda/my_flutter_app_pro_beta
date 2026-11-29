@@ -1,0 +1,37 @@
+import 'package:flutter/material.dart';
+import '../services/app_theme_controller.dart';
+
+class ThemeToggleButton extends StatelessWidget {
+  const ThemeToggleButton({super.key, this.controller});
+
+  final AppThemeController? controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final themeController = controller ?? AppThemeController.instance;
+    final isJa = Localizations.localeOf(context).languageCode == 'ja';
+    return ListenableBuilder(
+      listenable: themeController,
+      builder: (context, child) => IconButton(
+        tooltip: themeController.isDark
+            ? (isJa ? 'ライトモードに切り替える' : 'Switch to light mode')
+            : (isJa ? 'ダークモードに切り替える' : 'Switch to dark mode'),
+        icon: Icon(themeController.isDark
+            ? Icons.light_mode_outlined
+            : Icons.dark_mode_outlined),
+        onPressed: themeController.isSaving
+            ? null
+            : () async {
+                final saved = await themeController.toggle();
+                if (!saved && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text(isJa
+                        ? '表示設定を保存できませんでした。もう一度お試しください。'
+                        : 'Could not save the appearance. Please try again.'),
+                  ));
+                }
+              },
+      ),
+    );
+  }
+}

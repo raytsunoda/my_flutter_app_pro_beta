@@ -16,6 +16,7 @@ import '../gen_l10n/app_localizations.dart';
 import 'package:my_flutter_app_pro/utils/notification_scheduler.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import '../services/notification_service.dart';
+import '../widgets/theme_toggle_button.dart';
 
 class HomeScreen extends StatefulWidget {
   final List<List<dynamic>> csvData;
@@ -109,6 +110,9 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final t = AppLocalizations.of(context)!;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final titleColor = isDark ? theme.colorScheme.onSurface : Colors.black87;
 
     return Scaffold(
       appBar: AppBar(
@@ -117,10 +121,10 @@ class _HomeScreenState extends State<HomeScreen> {
       //  title: const Text('幸せ感ナビPro'),
         title: Text(
           t.homeAppTitle,
-          style: const TextStyle(
+          style: TextStyle(
             fontWeight: FontWeight.w700,
             fontSize: 20,
-            color: Colors.black87,
+            color: titleColor,
           ),
         ),
 
@@ -192,6 +196,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
 
         actions: [
+          const ThemeToggleButton(),
           if (PurchaseConfig.ENABLED)
             IconButton(
             //  tooltip: 'アプリ内課金の管理',
@@ -209,7 +214,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
 
 
-      backgroundColor: Colors.white,
+      backgroundColor: isDark ? theme.scaffoldBackgroundColor : Colors.white,
       body: SafeArea(
         child: Center(
           child: Column(
@@ -218,10 +223,10 @@ class _HomeScreenState extends State<HomeScreen> {
               Text(
                 t.homeWelcomeTitle,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.w700,
-                  color: Colors.black87,
+                  color: titleColor,
                   height: 1.35,
                 ),
               ),
@@ -267,9 +272,9 @@ class _HomeScreenState extends State<HomeScreen> {
               if (_versionText.isNotEmpty)
                 Text(
                   _versionText,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 11,
-                    color: Colors.grey,
+                    color: isDark ? theme.colorScheme.onSurfaceVariant : Colors.grey,
                   ),
                 ),
             ],

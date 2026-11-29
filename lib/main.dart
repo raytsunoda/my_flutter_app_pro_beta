@@ -23,6 +23,7 @@ import 'utils/notification_scheduler.dart';
 //import 'package:my_flutter_app_pro/utils/notification_scheduler.dart';
 import 'screens/navigation_screen.dart'; // ← NavigationScreen を使っているなら必須
 import 'screens/notification_test_screen.dart';
+import 'services/app_theme_controller.dart';
 
 
 
@@ -76,6 +77,7 @@ Future<void> main() async {
 
 
 
+  await AppThemeController.instance.load();
   runApp(MyApp(navigatorKey: notificationNavigatorKey));
 
   // WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -242,7 +244,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
+    return ListenableBuilder(
+      listenable: AppThemeController.instance,
+      builder: (context, child) => MaterialApp(
       navigatorKey: widget.navigatorKey,
 
 
@@ -266,6 +270,12 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       onGenerateTitle: (context) => AppLocalizations.of(context)!.appTitle,
 
       theme: ThemeData(useMaterial3: true),
+      darkTheme: ThemeData(
+        useMaterial3: true,
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: const Color(0xFF181A1E),
+      ),
+      themeMode: AppThemeController.instance.mode,
 
       localizationsDelegates: const [
         AppLocalizations.delegate,
@@ -290,6 +300,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     },
 
       initialRoute: '/',
+      ),
     );
   }
 
