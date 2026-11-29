@@ -116,6 +116,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
+        centerTitle: true,
         // 少しだけ高さを足して下段キャッチを表示
         toolbarHeight: 76,
       //  title: const Text('幸せ感ナビPro'),
