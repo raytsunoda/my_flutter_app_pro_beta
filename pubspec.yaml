@@ -36,6 +36,7 @@ dependencies:
   share_plus: ^10.0.0
   in_app_purchase: ^3.1.13
   in_app_purchase_storekit: ^0.3.13+9   # ← iOS の管理シートAPIを含む版を明示
+  unorm_dart: 0.3.2
 
 dev_dependencies:
   flutter_test:

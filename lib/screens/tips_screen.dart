@@ -1,4 +1,5 @@
 import 'dart:math';
+import 'package:unorm_dart/unorm_dart.dart' as unorm;
 import 'package:flutter/material.dart';
 import 'package:my_flutter_app_pro/utils/csv_loader.dart';
 import 'package:my_flutter_app_pro/gen_l10n/app_localizations.dart';
@@ -21,6 +22,19 @@ class _TipsScreenState extends State<TipsScreen> {
   bool _lastIsLowMood = false;
 
   final _random = Random();
+  String _language = 'ja';
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final language = Localizations.localeOf(context).languageCode;
+    if (_language != language) {
+      _language = language;
+      if (_allTips.isNotEmpty) {
+        _shuffleAndPick();
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -41,6 +55,8 @@ class _TipsScreenState extends State<TipsScreen> {
     final isLowMood = _isLowMood(csvMatrix);
 
     debugPrint('🟣 isRestart=$isRestart, isLowSleep=$isLowSleep, isLowMood=$isLowMood');
+
+    if (!mounted) return;
 
     setState(() {
       _allTips = data;
@@ -149,23 +165,34 @@ class _TipsScreenState extends State<TipsScreen> {
     primary.shuffle(_random);
     fallbackAny.shuffle(_random);
 
+    final keys = <String>{};
     final selected = <Map<String, String>>[];
-    selected.addAll(primary);
 
-    for (final tip in fallbackAny) {
-      if (selected.length >= 3) break;
-      if (!selected.contains(tip)) {
-        selected.add(tip);
+    void addUnique(Iterable<Map<String, String>> candidates) {
+      for (final tip in candidates) {
+        if (selected.length >= 3) break;
+
+        var key = unorm.nfkc(_textForStep(tip, 0));
+        if (_language == 'ja') {
+          key = key.replaceAll('、', '');
+        }
+        key = key.replaceAll(RegExp(r'\s+'), ' ').trim();
+
+        if (keys.add(key)) {
+          selected.add(tip);
+        }
       }
     }
 
+    addUnique(primary);
+    addUnique(fallbackAny);
+
     if (selected.length < 3) {
-      final extra = _allTips.where((tip) => !selected.contains(tip)).toList();
-      extra.shuffle(_random);
-      selected.addAll(extra.take(3 - selected.length));
+      final extra = [..._allTips]..shuffle(_random);
+      addUnique(extra);
     }
 
-    _currentTips = selected.take(3).toList();
+    _currentTips = selected;
     _steps = List<int>.filled(_currentTips.length, 0);
 
     debugPrint('🟣 isRestart=$isRestart, isLowSleep=$isLowSleep, isLowMood=$isLowMood');
@@ -183,7 +210,7 @@ class _TipsScreenState extends State<TipsScreen> {
   }
 
   String _textForStep(Map<String, String> tip, int step) {
-    final lang = Localizations.localeOf(context).languageCode;
+    final lang = _language;
     final isEn = lang == 'en';
 
     switch (step) {

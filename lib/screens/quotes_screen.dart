@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:csv/csv.dart';
 import 'dart:math';
+import 'package:unorm_dart/unorm_dart.dart' as unorm;
 import 'package:my_flutter_app_pro/widgets/load_more_button.dart';
 import '../gen_l10n/app_localizations.dart';
 import 'package:my_flutter_app_pro/utils/csv_loader.dart';
@@ -19,6 +20,20 @@ class _QuotesScreenState extends State<QuotesScreen> {
   List<Map<String, String>> _quotes = [];
   List<Map<String, String>> _displayQuotes = [];
   int _currentIndex = 0;
+  int _pageStart = 0;
+  String _language = 'ja';
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final language = Localizations.localeOf(context).languageCode;
+    if (_language != language) {
+      _language = language;
+      if (_quotes.isNotEmpty) {
+        _selectPage(_pageStart);
+      }
+    }
+  }
   final int _batchSize = 3;
   List<int> _tapState = [];
 
@@ -106,6 +121,8 @@ class _QuotesScreenState extends State<QuotesScreen> {
         isLowMood: isLowMood,
       );
 
+      if (!mounted) return;
+
       setState(() {
         _lastIsRestart = isRestart;
         _lastIsLowSleep = isLowSleep;
@@ -123,6 +140,7 @@ class _QuotesScreenState extends State<QuotesScreen> {
       debugPrint('🟢 quotes selected use_when pool = ${_quotes.map((e) => e['use_when']).toList()}');
       debugPrint('🟢 quotes selected ids pool = ${_quotes.map((e) => e['id']).toList()}');
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _loadError = e.toString();
         _isLoading = false;
@@ -190,19 +208,44 @@ class _QuotesScreenState extends State<QuotesScreen> {
       _currentIndex = 0;
     }
 
-    final nextIndex = (_currentIndex + _batchSize <= _quotes.length)
-        ? _currentIndex + _batchSize
-        : _quotes.length;
-
     setState(() {
-      _displayQuotes = _quotes.sublist(_currentIndex, nextIndex);
-      _currentIndex = nextIndex;
+      _selectPage(_currentIndex);
     });
 
     debugPrint('🟢 quotes displayed ids = ${_displayQuotes.map((e) => e['id']).toList()}');
     debugPrint('🟢 quotes displayed categories = ${_displayQuotes.map((e) => e['category']).toList()}');
     debugPrint('🟢 quotes displayed tone = ${_displayQuotes.map((e) => e['tone']).toList()}');
     debugPrint('🟢 quotes displayed use_when = ${_displayQuotes.map((e) => e['use_when']).toList()}');
+  }
+
+  void _selectPage(int start) {
+    _pageStart = start;
+    _currentIndex = start;
+
+    final seen = <String>{};
+    final page = <Map<String, String>>[];
+
+    while (_currentIndex < _quotes.length &&
+        page.length < _batchSize) {
+      final quote = _quotes[_currentIndex++];
+      final key = _quoteTextKey(_messageText(quote));
+
+      if (seen.add(key)) {
+        page.add(quote);
+      }
+    }
+
+    _displayQuotes = page;
+  }
+
+  String _messageText(Map<String, String> quote) {
+    return quote[_language == 'en' ? 'text_en' : 'text_ja'] ?? '';
+  }
+
+  String _quoteTextKey(String text) {
+    return unorm.nfkc(text)
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
   }
 
   void _handleTap(int index) {
@@ -244,13 +287,11 @@ class _QuotesScreenState extends State<QuotesScreen> {
                 final globalIndex = _quotes.indexOf(quote);
                 final state = _tapState[globalIndex];
 
-                final lang = Localizations.localeOf(context).languageCode;
+                final lang = _language;
                 final isEn = lang == 'en';
 
            //     final quoteText = isEn
-                final messageText = isEn
-                    ? (quote['text_en'] ?? '')
-                    : (quote['text_ja'] ?? '');
+                final messageText = _messageText(quote);
 
            //     final commentary = isEn
                 final detailText = isEn
