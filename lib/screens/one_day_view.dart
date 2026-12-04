@@ -385,7 +385,7 @@ class _OneDayViewState extends State<OneDayView> {
 
             const SizedBox(height: 16),
             //const Text('🌱 今日のひとことメモ', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            Text('🌱 ${t.memoSectionTitle}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            Text(t.oneDayMemoSectionTitle, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             Container(
               margin: const EdgeInsets.only(top: 8),

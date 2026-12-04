@@ -388,6 +388,80 @@
   "emptyGeneric": "コメントが保存されていません",
 
 
+  "reflectionSearchSourceAll": "すべて",
+  "reflectionSearchGratitude": "感謝の言葉",
+  "reflectionSearchSourceNotes": "メモ",
+  "reflectionSearchSourceAi": "AIコメント",
+  "reflectionSearchSourceFavorites": "お気に入りの言葉",
+  "reflectionSearchPeriodAll": "全期間",
+  "reflectionSearchPeriodOneMonth": "過去1か月",
+  "reflectionSearchPeriodThreeMonths": "過去3か月",
+  "reflectionSearchPeriodOneYear": "過去1年",
+  "reflectionSearchPeriodCustom": "期間を指定",
+  "reflectionSearchResultNote": "メモ",
+  "reflectionSearchResultDailyAi": "AIコメント・1日",
+  "reflectionSearchResultWeeklyAi": "AIコメント・1週",
+  "reflectionSearchResultMonthlyAi": "AIコメント・1か月",
+  "reflectionSearchResultFavorite": "お気に入りの言葉",
+  "reflectionSearchCopied": "コピーしました",
+  "reflectionSearchHint": "キーワードを入力",
+  "reflectionSearchClear": "クリア",
+  "reflectionSearchKeywordHelp": "複数の言葉はスペースで区切って入力できます。",
+  "reflectionSearchModeAnd": "すべて (AND)",
+  "reflectionSearchModeOr": "いずれか (OR)",
+  "reflectionSearchSourceLabel": "検索対象",
+  "reflectionSearchPeriodLabel": "検索期間",
+  "reflectionSearchOpenDayGraph": "1日グラフを見る",
+  "reflectionSearchTitle": "幸せ感の再発見",
+  "@reflectionSearchTitle": {
+    "description": "Title shared by the reflection search screen and navigation button."
+  },
+  "reflectionSearchIntro": "振り返ることで、見えてくる幸せ感。",
+  "reflectionSearchLoadFailedTitle": "記録を読み込めませんでした",
+  "reflectionSearchLoadFailedBody": "再読み込みをお試しください。",
+  "reflectionSearchPartialLoadWarning": "一部の記録を読み込めませんでした。読み込めた記録のみ表示します。",
+  "reflectionSearchPromptTitle": "過去の自分の言葉に、もう一度出会う。",
+  "reflectionSearchPromptBody": "思い浮かんだ言葉から、これまでの記録を振り返ってみましょう。",
+  "reflectionSearchResultCount": "検索結果：{count}件",
+  "@reflectionSearchResultCount": {
+    "description": "Number of matching reflection search results.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "reflectionSearchNoResultsTitle": "該当する記録がありません",
+  "reflectionSearchNoResultsBody": "別の言葉や検索条件でお試しください。",
+  "navReflectionSearchDesc": "これまでに記録した感謝の言葉やメモ、AIコメントなどをキーワードで検索できます。過去の自分の言葉に触れ、幸せ感を再発見してみませんか。",
+  "@navReflectionSearchDesc": {
+    "description": "Description shown when the reflection search navigation button is held."
+  },
+  "reflectionSearchDateRange": "{startDate} – {endDate}",
+  "@reflectionSearchDateRange": {
+    "description": "Selected search period using two already formatted display dates.",
+    "placeholders": {
+      "startDate": {
+        "type": "String"
+      },
+      "endDate": {
+        "type": "String"
+      }
+    }
+  },
+  "reflectionSearchDatePattern": "yyyy/MM/dd",
+  "@reflectionSearchDatePattern": {
+    "description": "intl DateFormat pattern for dates displayed in reflection search results and filters."
+  },
+  "reflectionSearchLoading": "記録を読み込んでいます…",
+  "@reflectionSearchLoading": {
+    "description": "Accessibility label for the spinner while reflection records load."
+  },
+  "oneDayMemoSectionTitle": "🌱 今日のひとことメモ（AIと共有されます）",
+  "@oneDayMemoSectionTitle": {
+    "description": "Memo heading on the one-day graph, including one seedling emoji."
+  },
+
   "@memoCharCount": {
     "placeholders": {
       "count": {

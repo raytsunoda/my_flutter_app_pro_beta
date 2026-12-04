@@ -300,9 +300,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
             // ),
 
             _buildNavButton(
-              label: Localizations.localeOf(context).languageCode == 'ja'
-                  ? '幸せ感の再発見'
-                  : 'Rediscover Your Happiness',
+              label: t.reflectionSearchTitle,
               icon: Icons.search,
               onPressed: () => Navigator.push(
                 context,
@@ -311,10 +309,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
                 ),
               ),
               color: const Color(0xFF79649C),
-              contextText:
-                  Localizations.localeOf(context).languageCode == 'ja'
-                      ? 'これまでに記録した感謝の言葉やメモ、AIコメントなどをキーワードで検索できます。過去の自分の言葉に触れ、幸せ感を再発見してみませんか。'
-                      : 'Search your past gratitude entries, notes, AI comments, and favorite words. Reconnect with your own words and rediscover your happiness.',
+              contextText: t.navReflectionSearchDesc,
             ),
 
             _buildNavButton(

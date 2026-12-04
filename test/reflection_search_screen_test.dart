@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:my_flutter_app_pro/gen_l10n/app_localizations.dart';
 import 'package:my_flutter_app_pro/models/reflection_record.dart';
+import 'package:my_flutter_app_pro/screens/navigation_screen.dart';
 import 'package:my_flutter_app_pro/screens/one_day_view.dart';
 import 'package:my_flutter_app_pro/screens/reflection_search_screen.dart';
 import 'package:my_flutter_app_pro/services/reflection_repository.dart';
@@ -15,6 +19,13 @@ class _SnapshotRepository extends ReflectionRepository {
 
   @override
   Future<ReflectionLoadResult> load() async => snapshot;
+}
+
+class _PendingRepository extends ReflectionRepository {
+  final result = Completer<ReflectionLoadResult>();
+
+  @override
+  Future<ReflectionLoadResult> load() => result.future;
 }
 
 Widget _app(
@@ -47,6 +58,212 @@ void main() {
       date: DateTime(2023, 2, day),
       source: source,
       text: text,
+    );
+  }
+
+  for (final locale in [const Locale('ja'), const Locale('en')]) {
+    final ja = locale.languageCode == 'ja';
+    final title = ja ? '幸せ感の再発見' : 'Rediscover Your Happiness';
+
+    testWidgets('${locale.languageCode}: navigation long-press description', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: locale,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const NavigationScreen(csvData: []),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final button = find.text(title);
+      await tester.ensureVisible(button);
+      await tester.longPress(button);
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      final description =
+          ja
+              ? 'これまでに記録した感謝の言葉やメモ、AIコメントなどをキーワードで検索できます。過去の自分の言葉に触れ、幸せ感を再発見してみませんか。'
+              : 'Search your past gratitude entries, notes, AI comments, and favorite words. Reconnect with your own words and rediscover your happiness.';
+      expect(
+        find.descendant(of: dialog, matching: find.text(description)),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets(
+      '${locale.languageCode}: search text, counts, formatting and copy',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(800, 1100));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final original = '  記録 match, “本文”\nsecond line  ';
+        final clipboard = <String>[];
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'Clipboard.setData') {
+            clipboard.add((call.arguments as Map)['text'] as String);
+          }
+          return null;
+        });
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+
+        final repository = _SnapshotRepository(
+          ReflectionLoadResult(
+            records: [
+              record(ReflectionSource.memo, original),
+              record(ReflectionSource.gratitude, 'match family', day: 10),
+            ],
+            failedSources: const [ReflectionRepository.favoriteFile],
+          ),
+          includeAi: false,
+        );
+        await tester.pumpWidget(_app(repository, locale: locale));
+        await tester.pumpAndSettle();
+
+        expect(find.text(title), findsOneWidget);
+        expect(
+          find.text(
+            ja ? '振り返ることで、見えてくる幸せ感。' : 'Discover happiness through reflection.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            ja ? '過去の自分の言葉に、もう一度出会う。' : 'Reconnect with your own words.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            ja
+                ? '思い浮かんだ言葉から、これまでの記録を振り返ってみましょう。'
+                : 'Enter a keyword to explore your past reflections.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            ja
+                ? '一部の記録を読み込めませんでした。読み込めた記録のみ表示します。'
+                : 'Some records could not be loaded. Available records are shown.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text(ja ? 'すべて (AND)' : 'All (AND)'), findsOneWidget);
+        expect(find.text(ja ? 'いずれか (OR)' : 'Any (OR)'), findsOneWidget);
+        expect(find.text(ja ? '検索対象' : 'Search source'), findsOneWidget);
+        expect(find.text(ja ? '検索期間' : 'Date range'), findsOneWidget);
+
+        await tester.tap(find.text(ja ? 'すべて' : 'All sources'));
+        await tester.pumpAndSettle();
+        expect(find.text(ja ? 'AIコメント' : 'AI comments'), findsNothing);
+        expect(find.text(ja ? '感謝の言葉' : 'Gratitude'), findsOneWidget);
+        expect(find.text(ja ? 'メモ' : 'Notes'), findsOneWidget);
+        expect(find.text(ja ? 'お気に入りの言葉' : 'Favorites'), findsOneWidget);
+        await tester.tap(find.text(ja ? 'すべて' : 'All sources').last);
+        await tester.pumpAndSettle();
+
+        final field = find.byType(TextField);
+        await tester.enterText(field, 'absent');
+        await tester.pumpAndSettle();
+        expect(find.text(ja ? '検索結果：0件' : '0 results'), findsOneWidget);
+        expect(
+          find.text(ja ? '該当する記録がありません' : 'No matching records'),
+          findsOneWidget,
+        );
+
+        await tester.enterText(field, 'match second');
+        await tester.pumpAndSettle();
+        expect(find.text(ja ? '検索結果：1件' : '1 result'), findsOneWidget);
+        final memo = _card(original);
+        expect(memo, findsOneWidget);
+        expect(
+          find.descendant(
+            of: memo,
+            matching: find.text(ja ? '2023/02/09' : 'Feb 9, 2023'),
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.descendant(
+            of: memo,
+            matching: find.byTooltip(ja ? 'コピー' : 'Copy'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(clipboard, [original]);
+        expect(
+          find.text(ja ? 'コピーしました' : 'Copied to clipboard'),
+          findsOneWidget,
+        );
+
+        await tester.enterText(field, 'match');
+        await tester.pumpAndSettle();
+        expect(find.text(ja ? '検索結果：2件' : '2 results'), findsOneWidget);
+
+        await tester.tap(find.text(ja ? '全期間' : 'All time'));
+        await tester.pumpAndSettle();
+        expect(find.text(ja ? '過去1か月' : 'Past month'), findsOneWidget);
+        expect(find.text(ja ? '過去3か月' : 'Past 3 months'), findsOneWidget);
+        expect(find.text(ja ? '過去1年' : 'Past year'), findsOneWidget);
+        await tester.tap(find.text(ja ? '期間を指定' : 'Custom range'));
+        await tester.pumpAndSettle();
+        final picker = find.byType(DateRangePickerDialog);
+        final material = MaterialLocalizations.of(tester.element(picker));
+        await tester.tap(find.byTooltip(material.inputDateModeButtonLabel));
+        await tester.pumpAndSettle();
+        final dates = find.descendant(
+          of: picker,
+          matching: find.byType(TextField),
+        );
+        await tester.enterText(dates.at(0), material.formatCompactDate(date));
+        await tester.enterText(
+          dates.at(1),
+          material.formatCompactDate(DateTime(2023, 2, 10)),
+        );
+        await tester.tap(
+          find.descendant(
+            of: picker,
+            matching: find.text(material.okButtonLabel),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            ja ? '2023/02/09 – 2023/02/10' : 'Feb 9, 2023 – Feb 10, 2023',
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      '${locale.languageCode}: loading semantics and full load error',
+      (tester) async {
+        final repository = _PendingRepository();
+        await tester.pumpWidget(_app(repository, locale: locale));
+        final label = ja ? '記録を読み込んでいます…' : 'Loading records…';
+        expect(find.bySemanticsLabel(label), findsOneWidget);
+        expect(find.text(label), findsNothing);
+        repository.result.completeError(StateError('fixture load failed'));
+        await tester.pumpAndSettle();
+        expect(find.bySemanticsLabel(label), findsNothing);
+        expect(
+          find.text(ja ? '記録を読み込めませんでした' : 'Unable to load records'),
+          findsOneWidget,
+        );
+        expect(
+          find.text(ja ? '再読み込みをお試しください。' : 'Please try reloading.'),
+          findsOneWidget,
+        );
+        expect(find.byTooltip(ja ? '再読み込み' : 'Reload'), findsOneWidget);
+      },
     );
   }
 
@@ -120,6 +337,7 @@ void main() {
       82,
     );
     expect(find.text('match 3 chosen'), findsOneWidget);
+    expect(find.text("🌱  Today's note (shared with AI)"), findsOneWidget);
 
     await tester.tap(find.text('2023/02/09'));
     await tester.pumpAndSettle();
@@ -199,6 +417,7 @@ void main() {
     );
     final context = tester.element(graphFinder);
     expect(Theme.of(context).brightness, Brightness.dark);
+    expect(find.text('🌱 今日のひとことメモ（AIと共有されます）'), findsOneWidget);
     expect(
       find.text(AppLocalizations.of(context)!.aiCommentMissing),
       findsOneWidget,

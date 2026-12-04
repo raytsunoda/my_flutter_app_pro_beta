@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
+import '../gen_l10n/app_localizations.dart';
 import '../models/reflection_record.dart';
 import '../services/reflection_repository.dart';
 import '../services/reflection_search_service.dart';
@@ -46,9 +47,7 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
   bool _loading = true;
   bool _loadFailed = false;
 
-  bool get _isJa => Localizations.localeOf(context).languageCode == 'ja';
-
-  String _tr(String ja, String en) => _isJa ? ja : en;
+  AppLocalizations get _l10n => AppLocalizations.of(context);
 
   @override
   void initState() {
@@ -161,39 +160,39 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
 
   String _dateLabel(DateTime date) {
     return DateFormat(
-      _isJa ? 'yyyy/MM/dd' : 'MMM d, yyyy',
-      _isJa ? 'ja' : 'en',
+      _l10n.reflectionSearchDatePattern,
+      _l10n.localeName,
     ).format(date);
   }
 
   String _sourceLabel(_SourceFilter source) {
     return switch (source) {
-      _SourceFilter.all => _tr('すべて', 'All sources'),
-      _SourceFilter.gratitude => _tr('感謝の言葉', 'Gratitude'),
-      _SourceFilter.memo => _tr('メモ', 'Notes'),
-      _SourceFilter.ai => _tr('AIコメント', 'AI comments'),
-      _SourceFilter.favorite => _tr('お気に入りの言葉', 'Favorites'),
+      _SourceFilter.all => _l10n.reflectionSearchSourceAll,
+      _SourceFilter.gratitude => _l10n.reflectionSearchGratitude,
+      _SourceFilter.memo => _l10n.reflectionSearchSourceNotes,
+      _SourceFilter.ai => _l10n.reflectionSearchSourceAi,
+      _SourceFilter.favorite => _l10n.reflectionSearchSourceFavorites,
     };
   }
 
   String _periodLabel(_PeriodFilter period) {
     return switch (period) {
-      _PeriodFilter.all => _tr('全期間', 'All time'),
-      _PeriodFilter.oneMonth => _tr('過去1か月', 'Past month'),
-      _PeriodFilter.threeMonths => _tr('過去3か月', 'Past 3 months'),
-      _PeriodFilter.oneYear => _tr('過去1年', 'Past year'),
-      _PeriodFilter.custom => _tr('期間を指定', 'Custom range'),
+      _PeriodFilter.all => _l10n.reflectionSearchPeriodAll,
+      _PeriodFilter.oneMonth => _l10n.reflectionSearchPeriodOneMonth,
+      _PeriodFilter.threeMonths => _l10n.reflectionSearchPeriodThreeMonths,
+      _PeriodFilter.oneYear => _l10n.reflectionSearchPeriodOneYear,
+      _PeriodFilter.custom => _l10n.reflectionSearchPeriodCustom,
     };
   }
 
   String _recordLabel(ReflectionRecord record) {
     return switch (record.source) {
-      ReflectionSource.gratitude => _tr('感謝の言葉', 'Gratitude'),
-      ReflectionSource.memo => _tr('メモ', 'Note'),
-      ReflectionSource.aiDaily => _tr('AIコメント・1日', 'AI comment · Daily'),
-      ReflectionSource.aiWeekly => _tr('AIコメント・1週', 'AI comment · Weekly'),
-      ReflectionSource.aiMonthly => _tr('AIコメント・1か月', 'AI comment · Monthly'),
-      ReflectionSource.favoriteWord => _tr('お気に入りの言葉', 'Favorite words'),
+      ReflectionSource.gratitude => _l10n.reflectionSearchGratitude,
+      ReflectionSource.memo => _l10n.reflectionSearchResultNote,
+      ReflectionSource.aiDaily => _l10n.reflectionSearchResultDailyAi,
+      ReflectionSource.aiWeekly => _l10n.reflectionSearchResultWeeklyAi,
+      ReflectionSource.aiMonthly => _l10n.reflectionSearchResultMonthlyAi,
+      ReflectionSource.favoriteWord => _l10n.reflectionSearchResultFavorite,
     };
   }
 
@@ -299,9 +298,9 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
 
     if (!mounted) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(_tr('コピーしました', 'Copied to clipboard'))),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(_l10n.reflectionSearchCopied)));
   }
 
   bool _canOpenDay(ReflectionRecord record) {
@@ -349,13 +348,13 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
           textInputAction: TextInputAction.search,
           onSubmitted: (_) => _runSearch(),
           decoration: InputDecoration(
-            hintText: _tr('キーワードを入力', 'Enter keywords'),
+            hintText: _l10n.reflectionSearchHint,
             prefixIcon: const Icon(Icons.search),
             suffixIcon:
                 _controller.text.isEmpty
                     ? null
                     : IconButton(
-                      tooltip: _tr('クリア', 'Clear'),
+                      tooltip: _l10n.reflectionSearchClear,
                       icon: const Icon(Icons.clear),
                       onPressed: _controller.clear,
                     ),
@@ -364,10 +363,7 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
         ),
         const SizedBox(height: 8),
         Text(
-          _tr(
-            '複数の言葉はスペースで区切って入力できます。',
-            'Separate multiple keywords with spaces.',
-          ),
+          _l10n.reflectionSearchKeywordHelp,
           style: Theme.of(context).textTheme.bodySmall,
         ),
         const SizedBox(height: 12),
@@ -375,11 +371,11 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
           segments: [
             ButtonSegment(
               value: ReflectionSearchMode.and,
-              label: Text(_tr('すべて (AND)', 'All (AND)')),
+              label: Text(_l10n.reflectionSearchModeAnd),
             ),
             ButtonSegment(
               value: ReflectionSearchMode.or,
-              label: Text(_tr('いずれか (OR)', 'Any (OR)')),
+              label: Text(_l10n.reflectionSearchModeOr),
             ),
           ],
           selected: {_mode},
@@ -394,7 +390,7 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
           initialValue: _source,
           isExpanded: true,
           decoration: InputDecoration(
-            labelText: _tr('検索対象', 'Search source'),
+            labelText: _l10n.reflectionSearchSourceLabel,
             border: const OutlineInputBorder(),
           ),
           items: [
@@ -417,7 +413,7 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
           initialValue: _period,
           isExpanded: true,
           decoration: InputDecoration(
-            labelText: _tr('検索期間', 'Date range'),
+            labelText: _l10n.reflectionSearchPeriodLabel,
             border: const OutlineInputBorder(),
           ),
           items: [
@@ -435,8 +431,10 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
             child: OutlinedButton(
               onPressed: () => _selectPeriod(_PeriodFilter.custom),
               child: Text(
-                '${_dateLabel(_customRange!.start)}'
-                ' – ${_dateLabel(_customRange!.end)}',
+                _l10n.reflectionSearchDateRange(
+                  _dateLabel(_customRange!.start),
+                  _dateLabel(_customRange!.end),
+                ),
               ),
             ),
           ),
@@ -473,7 +471,7 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
                   ),
                 ),
                 IconButton(
-                  tooltip: _tr('コピー', 'Copy'),
+                  tooltip: MaterialLocalizations.of(context).copyButtonLabel,
                   icon: const Icon(Icons.copy_outlined),
                   onPressed: () => _copy(record.text),
                 ),
@@ -498,7 +496,7 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
                 child: TextButton.icon(
                   onPressed: () => _openDay(record),
                   icon: const Icon(Icons.insert_chart_outlined),
-                  label: Text(_tr('1日グラフを見る', 'View 1-day graph')),
+                  label: Text(_l10n.reflectionSearchOpenDayGraph),
                 ),
               ),
           ],
@@ -539,10 +537,10 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(_tr('幸せ感の再発見', 'Rediscover Your Happiness')),
+        title: Text(_l10n.reflectionSearchTitle),
         actions: [
           IconButton(
-            tooltip: _tr('再読み込み', 'Reload'),
+            tooltip: _l10n.favoriteWordsReload,
             onPressed: _loading ? null : _load,
             icon: const Icon(Icons.refresh),
           ),
@@ -567,10 +565,7 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      _tr(
-                        '振り返ることで、見えてくる幸せ感。',
-                        'Discover happiness through reflection.',
-                      ),
+                      _l10n.reflectionSearchIntro,
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 16,
@@ -582,66 +577,48 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
                     _buildFilters(),
                     const SizedBox(height: 20),
                     if (_loading)
-                      const Center(
+                      Center(
                         child: Padding(
-                          padding: EdgeInsets.all(24),
-                          child: CircularProgressIndicator(),
+                          padding: const EdgeInsets.all(24),
+                          child: CircularProgressIndicator(
+                            semanticsLabel: _l10n.reflectionSearchLoading,
+                          ),
                         ),
                       )
                     else if (_loadFailed)
                       _buildMessage(
                         Icons.error_outline,
-                        _tr('記録を読み込めませんでした', 'Unable to load records'),
-                        _tr('再読み込みをお試しください。', 'Please try reloading.'),
+                        _l10n.reflectionSearchLoadFailedTitle,
+                        _l10n.reflectionSearchLoadFailedBody,
                       )
                     else ...[
                       if (_failedSources.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 12),
                           child: Text(
-                            _tr(
-                              '一部の記録を読み込めませんでした。'
-                                  '読み込めた記録のみ表示します。',
-                              'Some records could not be loaded. '
-                                  'Available records are shown.',
-                            ),
+                            _l10n.reflectionSearchPartialLoadWarning,
                             style: TextStyle(color: colors.error),
                           ),
                         ),
                       if (!hasQuery)
                         _buildMessage(
                           Icons.auto_stories_outlined,
-                          _tr(
-                            '過去の自分の言葉に、もう一度出会う。',
-                            'Reconnect with your own words.',
-                          ),
-                          _tr(
-                            '思い浮かんだ言葉から、'
-                                'これまでの記録を振り返ってみましょう。',
-                            'Enter a keyword to explore '
-                                'your past reflections.',
-                          ),
+                          _l10n.reflectionSearchPromptTitle,
+                          _l10n.reflectionSearchPromptBody,
                         )
                       else ...[
                         Padding(
                           padding: const EdgeInsets.only(bottom: 12),
                           child: Text(
-                            _tr(
-                              '検索結果：${_results.length}件',
-                              '${_results.length} results',
-                            ),
+                            _l10n.reflectionSearchResultCount(_results.length),
                             style: Theme.of(context).textTheme.titleSmall,
                           ),
                         ),
                         if (_results.isEmpty)
                           _buildMessage(
                             Icons.search_off,
-                            _tr('該当する記録がありません', 'No matching records'),
-                            _tr(
-                              '別の言葉や検索条件で'
-                                  'お試しください。',
-                              'Try different keywords or filters.',
-                            ),
+                            _l10n.reflectionSearchNoResultsTitle,
+                            _l10n.reflectionSearchNoResultsBody,
                           ),
                       ],
                     ],
