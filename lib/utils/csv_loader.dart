@@ -327,6 +327,27 @@ class CsvLoader {
 // 外部に公開する getter
   static List<String> get header => _header;
 
+  static const Map<String, List<String>> dailyHeaderAliases = {
+    '日付': ['日付', 'date', 'Date'],
+    '幸せ感レベル': ['幸せ感レベル', 'score', 'スコア'],
+    'ストレッチ時間': ['ストレッチ時間', 'ストレッチ', 'stretch', 'ストレッチ(分)'],
+    'ウォーキング時間': ['ウォーキング時間', 'ウォーキング', 'walk', 'ウォーキング(分)'],
+    '睡眠の質': ['睡眠の質', 'sleep_score', '睡眠スコア'],
+    '睡眠時間（時間換算）': ['睡眠時間（時間換算）', '睡眠時間(時間換算)', '睡眠(時間)'],
+    '睡眠時間（分換算）': ['睡眠時間（分換算）', '睡眠時間(分換算)', '睡眠(分)'],
+    '睡眠時間（時間）': ['睡眠時間（時間）', '睡眠時間(時間)'],
+    '睡眠時間（分）': ['睡眠時間（分）', '睡眠時間(分)'],
+    '寝付き満足度': ['寝付き満足度', '寝つき満足度', '寝付きの満足度'],
+    '深い睡眠感': ['深い睡眠感', '深い睡眠'],
+    '目覚め感': ['目覚め感', '目ざめ感'],
+    'モチベーション': ['モチベーション', 'motivation'],
+    '感謝数': ['感謝数', 'gratitude_count'],
+    '感謝1': ['感謝1', 'gratitude1'],
+    '感謝2': ['感謝2', 'gratitude2'],
+    '感謝3': ['感謝3', 'gratitude3'],
+    'memo': ['memo', 'メモ', 'ひとことメモ', '今日のひとことメモ'],
+  };
+
   static const _expectedLen = 18; // ← 変更
 
 /*───────────────────────────────────────────────
@@ -407,31 +428,9 @@ class CsvLoader {
       // 元CSVの実ヘッダー（読み取ったまま）
       final srcHeader = data.first.map((e) => e.toString().trim()).toList();
 
-      // 別名（表記ゆれ）対応マップ：左が固定ヘッダー、右が元CSVであり得る別名たち
-      final Map<String, List<String>> aliases = {
-        '日付': ['日付', 'date', 'Date'],
-        '幸せ感レベル': ['幸せ感レベル', 'score', 'スコア'],
-        'ストレッチ時間': ['ストレッチ時間', 'ストレッチ', 'stretch', 'ストレッチ(分)'],
-        'ウォーキング時間': ['ウォーキング時間', 'ウォーキング', 'walk', 'ウォーキング(分)'],
-        '睡眠の質': ['睡眠の質', 'sleep_score', '睡眠スコア'],
-        '睡眠時間（時間換算）': ['睡眠時間（時間換算）', '睡眠時間(時間換算)', '睡眠(時間)'],
-        '睡眠時間（分換算）': ['睡眠時間（分換算）', '睡眠時間(分換算)', '睡眠(分)'],
-        '睡眠時間（時間）': ['睡眠時間（時間）', '睡眠時間(時間)'],
-        '睡眠時間（分）': ['睡眠時間（分）', '睡眠時間(分)'],
-        '寝付き満足度': ['寝付き満足度', '寝つき満足度', '寝付きの満足度'],
-        '深い睡眠感': ['深い睡眠感', '深い睡眠'],
-        '目覚め感': ['目覚め感', '目ざめ感'],
-        'モチベーション': ['モチベーション', 'motivation'],
-        '感謝数': ['感謝数', 'gratitude_count'],
-        '感謝1': ['感謝1', 'gratitude1'],
-        '感謝2': ['感謝2', 'gratitude2'],
-        '感謝3': ['感謝3', 'gratitude3'],
-        'memo': ['memo', 'メモ', 'ひとことメモ', '今日のひとことメモ'],
-      };
-
       // ヘルパ：固定名→srcHeader上のインデックス
       int findSrcIndex(String canonical) {
-        final candidates = aliases[canonical] ?? [canonical];
+        final candidates = dailyHeaderAliases[canonical] ?? [canonical];
         for (final name in candidates) {
           final idx = srcHeader.indexOf(name);
           if (idx >= 0) return idx;

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../lib/models/reflection_record.dart';
 import '../lib/services/reflection_repository.dart';
+import '../lib/utils/csv_loader.dart';
 
 void main() {
   const dailyCsv =
@@ -195,9 +196,12 @@ void main() {
         await writeFixture(ReflectionRepository.dailyFile, dailyCsv),
         await writeFixture(ReflectionRepository.aiFile, aiCsv),
         await writeFixture(ReflectionRepository.favoriteFile, favoriteCsv),
+        await writeFixture('ai_comment_log_backup.csv', 'existing backup'),
+        await writeFixture('ai_comment_log_backup_prev.csv', 'previous backup'),
       ];
 
       final before = [for (final file in files) await file.readAsBytes()];
+      final modified = [for (final file in files) await file.lastModified()];
 
       final result = await ReflectionRepository(documentsDirectory: dir).load();
 
@@ -206,10 +210,82 @@ void main() {
 
       for (var i = 0; i < files.length; i++) {
         expect(await files[i].readAsBytes(), before[i]);
+        expect(await files[i].lastModified(), modified[i]);
       }
 
-      expect((await dir.list().toList()).length, 3);
+      expect(
+        (await dir.list().toList()).map((entry) => entry.path),
+        unorderedEquals(files.map((file) => file.path)),
+      );
     });
+
+    test(
+      'Valid historical rows with blank text retain all 18 graph columns',
+      () async {
+        await writeFixture(
+          ReflectionRepository.dailyFile,
+          'Date,スコア,stretch,walk,sleep_score,睡眠(時間),睡眠(分),'
+          '睡眠時間(時間),睡眠時間(分),寝つき満足度,深い睡眠,目ざめ感,'
+          'motivation,gratitude_count,gratitude1,gratitude2,gratitude3,one_line_memo\n'
+          ' 2023-2-9 ,82,15,45,74,7.5,450,7,30,1,2,3,4,0,,,,\n'
+          '2023/2/30,99\n',
+        );
+        final result =
+            await ReflectionRepository(documentsDirectory: dir).load();
+
+        expect(result.records, isEmpty);
+        expect(result.failedSources, isEmpty);
+        final row = result.csvData.single;
+        expect(row.keys, CsvLoader.header);
+        expect(row.values, [
+          '2023/02/09',
+          '82',
+          '15',
+          '45',
+          '74',
+          '7.5',
+          '450',
+          '7',
+          '30',
+          '1',
+          '2',
+          '3',
+          '4',
+          '0',
+          '',
+          '',
+          '',
+          '',
+        ]);
+        expect(result.savedAiDailyComments, isEmpty);
+      },
+    );
+
+    test(
+      'First nonblank daily comment wins while duplicates remain searchable',
+      () async {
+        await writeFixture(
+          ReflectionRepository.aiFile,
+          'date,type,comment\n'
+          '2023/2/9,weekly,Weekly\n'
+          '2023-2-9,daily, \n'
+          '2023/02/09,daily," First, saved "\n'
+          '2023-02-09,DAILY,Second saved\n'
+          '2023-02-09,monthly,Monthly\n'
+          '2023/2/10,weekly,Weekly only\n',
+        );
+        final result =
+            await ReflectionRepository(documentsDirectory: dir).load();
+
+        expect(result.savedAiDailyComments, {'2023/02/09': ' First, saved '});
+        expect(
+          result.records
+              .where((record) => record.source == ReflectionSource.aiDaily)
+              .map((record) => record.text),
+          [' First, saved ', 'Second saved'],
+        );
+      },
+    );
 
     test('Backup files are excluded', () async {
       await writeFixture('ai_comment_log_backup.csv', aiCsv);
@@ -235,6 +311,21 @@ void main() {
 
       expect(result.records.length, 4);
       expect(result.failedSources, isEmpty);
+      expect(result.savedAiDailyComments, isEmpty);
+      expect(result.csvData, hasLength(1));
+
+      // Invalid UTF-8 would fail if the repository tried to read the AI file.
+      await File(
+        '${dir.path}/${ReflectionRepository.aiFile}',
+      ).writeAsBytes([0xff]);
+      final withoutAi =
+          await ReflectionRepository(
+            documentsDirectory: dir,
+            includeAi: false,
+          ).load();
+      expect(withoutAi.failedSources, isEmpty);
+      expect(withoutAi.savedAiDailyComments, isEmpty);
+      expect(withoutAi.records, hasLength(4));
     });
 
     test('One failed source does not block other sources', () async {

@@ -66,12 +66,16 @@ class OneDayView extends StatefulWidget {
   final DateTime? selectedDate;                // 同上
   final String? initialAiDailyText;            // 保存直後に即表示したいAIコメント
 
+  // Non-null only when opened with a read-only snapshot.
+  final Map<String, String>? savedAiDailyComments;
+
   const OneDayView({
     super.key,
     required this.csvData,
     this.selectedRow,
     this.selectedDate,
     this.initialAiDailyText,
+    this.savedAiDailyComments,
   });
 
   @override
@@ -101,6 +105,13 @@ class _OneDayViewState extends State<OneDayView> {
     final today = DateTime.now();
     final hasToday = widget.csvData.any((r) => _normYmdStr(r['日付'] ?? '') == _normYmd(today));
     _selectedDate = widget.selectedDate ?? (hasToday ? today : (_latestDateInCsv() ?? today));
+
+    // Reflection search supplies saved comments without using
+    // the existing AI log loader.
+    if (widget.savedAiDailyComments != null) {
+      _updateSelectedRow(_selectedDate);
+      return;
+    }
 
     final s = AppLocalizations.of(context)!;
     final seeded = (widget.initialAiDailyText ?? '').trim();
@@ -157,6 +168,15 @@ class _OneDayViewState extends State<OneDayView> {
   }
 
   Future<void> _loadDailyAiFor(DateTime date) async {
+    final snapshot = widget.savedAiDailyComments;
+    if (snapshot != null) {
+      setState(() {
+        _aiDailyText = snapshot[_normYmd(date)] ?? '';
+        _aiLoading = false;
+      });
+      return;
+    }
+
     setState(() {
       _aiLoading = true;
       _aiDailyText = '';
@@ -219,11 +239,32 @@ class _OneDayViewState extends State<OneDayView> {
 
 
   Future<void> _pickDate() async {
+    var firstDate = DateTime(2024, 1, 1);
+    var lastDate = DateTime.now();
+
+    if (widget.savedAiDailyComments != null) {
+      for (final row in widget.csvData) {
+        final date = DateTime.tryParse(
+          _normYmdStr(row['日付'] ?? '').replaceAll('/', '-'),
+        );
+        if (date == null) continue;
+        if (date.isBefore(firstDate)) firstDate = date;
+        if (date.isAfter(lastDate)) lastDate = date;
+      }
+
+      if (_selectedDate.isBefore(firstDate)) {
+        firstDate = _selectedDate;
+      }
+      if (_selectedDate.isAfter(lastDate)) {
+        lastDate = _selectedDate;
+      }
+    }
+
     final picked = await showDatePicker(
       context: context,
       initialDate: _selectedDate,
-      firstDate: DateTime(2024, 1, 1),
-      lastDate: DateTime.now(),
+      firstDate: firstDate,
+      lastDate: lastDate,
     );
     if (picked != null) {
       _updateSelectedRow(picked, loadAi: true);

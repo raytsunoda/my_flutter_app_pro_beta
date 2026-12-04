@@ -1,17 +1,23 @@
 import 'dart:io';
 
 import 'package:csv/csv.dart';
+import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../models/reflection_record.dart';
+import '../utils/csv_loader.dart';
 
 class ReflectionLoadResult {
   final List<ReflectionRecord> records;
   final List<String> failedSources;
+  final List<Map<String, String>> csvData;
+  final Map<String, String> savedAiDailyComments;
 
   const ReflectionLoadResult({
     required this.records,
     required this.failedSources,
+    this.csvData = const [],
+    this.savedAiDailyComments = const {},
   });
 }
 
@@ -24,12 +30,15 @@ class ReflectionRepository {
   static const dailyFile = 'HappinessLevelDB1_v2.csv';
   static const aiFile = 'ai_comment_log.csv';
   static const favoriteFile = 'favorite_words.csv';
+  static final _ymd = DateFormat('yyyy/MM/dd');
 
   Future<ReflectionLoadResult> load() async {
     final dir = documentsDirectory ?? await getApplicationDocumentsDirectory();
 
     final records = <ReflectionRecord>[];
     final failedSources = <String>[];
+    final csvData = <Map<String, String>>[];
+    final savedAiDailyComments = <String, String>{};
 
     Future<void> readSource(
       String filename,
@@ -49,10 +58,22 @@ class ReflectionRepository {
       }
     }
 
-    await readSource(dailyFile, parseDaily);
+    await readSource(dailyFile, (content) => _parseDaily(content, csvData));
 
     if (includeAi) {
-      await readSource(aiFile, parseAi);
+      await readSource(aiFile, (content) {
+        final aiRecords = parseAi(content);
+        for (final record in aiRecords) {
+          if (record.source == ReflectionSource.aiDaily) {
+            // Match the regular graph's first saved comment for each date.
+            savedAiDailyComments.putIfAbsent(
+              _ymd.format(record.date),
+              () => record.text,
+            );
+          }
+        }
+        return aiRecords;
+      });
     }
 
     await readSource(favoriteFile, parseFavorites);
@@ -60,6 +81,8 @@ class ReflectionRepository {
     return ReflectionLoadResult(
       records: List.unmodifiable(records),
       failedSources: List.unmodifiable(failedSources),
+      csvData: List.unmodifiable(csvData),
+      savedAiDailyComments: Map.unmodifiable(savedAiDailyComments),
     );
   }
 
@@ -127,7 +150,13 @@ class ReflectionRepository {
     return row[index].toString();
   }
 
-  static List<ReflectionRecord> parseDaily(String content) {
+  static List<ReflectionRecord> parseDaily(String content) =>
+      _parseDaily(content, null);
+
+  static List<ReflectionRecord> _parseDaily(
+    String content,
+    List<Map<String, String>>? csvData,
+  ) {
     final rows = _parseCsv(content);
 
     if (rows.isEmpty) {
@@ -154,8 +183,24 @@ class ReflectionRepository {
       'one_line_memo',
     ]);
 
-    if (gratitudeIndices.every((i) => i < 0) && memoIndex < 0) {
-      throw const FormatException('Daily text columns missing');
+    final graphIndices = {
+      for (final entry in CsvLoader.dailyHeaderAliases.entries) entry.key: -1,
+    };
+    for (final entry in CsvLoader.dailyHeaderAliases.entries) {
+      for (final alias in entry.value) {
+        final index = _index(header, [alias]);
+        if (index < 0) continue;
+        graphIndices[entry.key] = index;
+        break;
+      }
+    }
+    // Keep the values shown in search when both old and new headers exist.
+    if (scoreIndex >= 0) graphIndices['幸せ感レベル'] = scoreIndex;
+    if (memoIndex >= 0) graphIndices['memo'] = memoIndex;
+    for (var i = 0; i < gratitudeIndices.length; i++) {
+      if (gratitudeIndices[i] >= 0) {
+        graphIndices['感謝${i + 1}'] = gratitudeIndices[i];
+      }
     }
 
     final records = <ReflectionRecord>[];
@@ -167,6 +212,16 @@ class ReflectionRepository {
       if (date == null) {
         continue;
       }
+
+      csvData?.add(
+        Map.unmodifiable({
+          for (final column in CsvLoader.header)
+            column:
+                column == '日付'
+                    ? _ymd.format(date)
+                    : _cell(row, graphIndices[column] ?? -1),
+        }),
+      );
 
       final score = double.tryParse(_cell(row, scoreIndex).trim());
 

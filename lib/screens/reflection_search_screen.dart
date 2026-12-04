@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../models/reflection_record.dart';
 import '../services/reflection_repository.dart';
 import '../services/reflection_search_service.dart';
+import 'one_day_view.dart';
 
 enum _SourceFilter { all, gratitude, memo, ai, favorite }
 
@@ -27,10 +28,14 @@ class ReflectionSearchScreen extends StatefulWidget {
 class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
   final _controller = TextEditingController();
   final _service = const ReflectionSearchService();
+  final _ymd = DateFormat('yyyy/MM/dd');
 
   List<ReflectionRecord> _records = [];
   List<ReflectionRecord> _results = [];
   List<String> _failedSources = [];
+  List<Map<String, String>> _csvData = const [];
+  Set<String> _recordedDates = const {};
+  Map<String, String> _savedAiDailyComments = const {};
 
   ReflectionSearchMode _mode = ReflectionSearchMode.and;
   _SourceFilter _source = _SourceFilter.all;
@@ -73,6 +78,10 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
       setState(() {
         _records = result.records;
         _failedSources = result.failedSources;
+        _csvData = result.csvData;
+        _recordedDates =
+            _csvData.map((row) => row['日付']).whereType<String>().toSet();
+        _savedAiDailyComments = result.savedAiDailyComments;
         _loading = false;
       });
 
@@ -296,19 +305,38 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
   }
 
   bool _canOpenDay(ReflectionRecord record) {
-    if (widget.onOpenDay == null) return false;
-
     if (record.source != ReflectionSource.gratitude &&
         record.source != ReflectionSource.memo &&
         record.source != ReflectionSource.aiDaily) {
       return false;
     }
 
-    return _records.any(
-      (item) =>
-          item.date == record.date &&
-          (item.source == ReflectionSource.gratitude ||
-              item.source == ReflectionSource.memo),
+    return _recordedDates.contains(_ymd.format(record.date));
+  }
+
+  void _openDay(ReflectionRecord record) {
+    final onOpenDay = widget.onOpenDay;
+    if (onOpenDay != null) {
+      onOpenDay(context, record);
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    final dateKey = _ymd.format(record.date);
+    // A matching older comment should display when its own result is opened.
+    final comments =
+        record.source == ReflectionSource.aiDaily
+            ? {..._savedAiDailyComments, dateKey: record.text}
+            : _savedAiDailyComments;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder:
+            (_) => OneDayView(
+              csvData: _csvData,
+              selectedDate: record.date,
+              savedAiDailyComments: comments,
+            ),
+      ),
     );
   }
 
@@ -468,7 +496,7 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton.icon(
-                  onPressed: () => widget.onOpenDay!(context, record),
+                  onPressed: () => _openDay(record),
                   icon: const Icon(Icons.insert_chart_outlined),
                   label: Text(_tr('1日グラフを見る', 'View 1-day graph')),
                 ),
