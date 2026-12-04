@@ -1,30 +1,77 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:my_flutter_app_pro/gen_l10n/app_localizations.dart';
+import 'package:my_flutter_app_pro/screens/home_screen.dart';
+import 'package:my_flutter_app_pro/screens/navigation_screen.dart';
+import 'package:my_flutter_app_pro/screens/reflection_search_screen.dart';
+import 'package:my_flutter_app_pro/services/reflection_repository.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:my_flutter_app/main.dart';
+import 'support/reflection_test_support.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  // Avoid the native billing registration used on Android/iOS/macOS.
+  testWidgets(
+    'Home opens the menu and reflection search and returns',
+    (tester) async {
+      final directory = reflectionTestDirectory();
+      File(
+        '${directory.path}/${ReflectionRepository.dailyFile}',
+      ).writeAsStringSync('日付,幸せ感レベル,感謝1,memo\n2023/02/09,82,,fixture note\n');
+      final directoryCalls = mockDocumentsDirectory(tester, directory);
+      SharedPreferences.setMockInitialValues({'dismiss_pro_banner': true});
+      PackageInfo.setMockInitialValues(
+        appName: 'Happiness Navi Pro AI',
+        packageName: 'my_flutter_app_pro',
+        version: '1.0.0',
+        buildNumber: '1',
+        buildSignature: '',
+      );
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+      // Mount real screens without invoking main() or MyApp's startup services.
+      await tester.runAsync(
+        () => tester.pumpWidget(
+          const MaterialApp(
+            locale: Locale('en'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: HomeScreen(csvData: []),
+          ),
+        ),
+      );
+      await pumpUntilVisible(tester, find.text('v1.0.0 (1)'));
+      expect(find.text('Happiness Navi Pro AI'), findsOneWidget);
+      final menu = find.text('Start tracking and reflecting');
+      await tester.ensureVisible(menu);
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      expect(find.byType(NavigationScreen), findsOneWidget);
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+      final reflection = find.text('Rediscover Your Happiness');
+      await tester.ensureVisible(reflection);
+      await tester.tap(reflection);
+      await tester.runAsync(() => tester.pump());
+      await pumpUntilVisible(
+        tester,
+        find.text('Reconnect with your own words.'),
+      );
+      expect(find.byType(ReflectionSearchScreen), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'fixture');
+      await tester.pumpAndSettle();
+      expect(find.text('1 result'), findsOneWidget);
+      expect(directoryCalls, hasLength(2));
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
-  });
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(NavigationScreen), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.linux}),
+  );
 }

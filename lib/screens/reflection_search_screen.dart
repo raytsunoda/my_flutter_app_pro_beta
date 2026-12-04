@@ -15,11 +15,13 @@ enum _PeriodFilter { all, oneMonth, threeMonths, oneYear, custom }
 class ReflectionSearchScreen extends StatefulWidget {
   final ReflectionRepository repository;
   final void Function(BuildContext, ReflectionRecord)? onOpenDay;
+  final DateTime Function() now;
 
   const ReflectionSearchScreen({
     super.key,
     this.repository = const ReflectionRepository(),
     this.onOpenDay,
+    this.now = DateTime.now,
   });
 
   @override
@@ -122,7 +124,7 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
   }
 
   DateTime? _fromDate() {
-    final now = DateTime.now();
+    final now = widget.now();
 
     return switch (_period) {
       _PeriodFilter.all => null,
@@ -137,7 +139,7 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
     return switch (_period) {
       _PeriodFilter.all => null,
       _PeriodFilter.custom => _customRange?.end,
-      _ => DateTime.now(),
+      _ => widget.now(),
     };
   }
 
@@ -211,7 +213,7 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
     if (value == null) return;
 
     if (value == _PeriodFilter.custom) {
-      final now = DateTime.now();
+      final now = widget.now();
 
       var firstDate = DateTime(2000);
       var lastDate = DateTime(now.year, now.month, now.day);
@@ -322,6 +324,12 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
 
     FocusScope.of(context).unfocus();
     final dateKey = _ymd.format(record.date);
+    final csvData = _csvData;
+    final rowIndex = record.dailyRowIndex;
+    final selectedRow =
+        rowIndex != null && rowIndex >= 0 && rowIndex < csvData.length
+            ? csvData[rowIndex]
+            : null;
     // A matching older comment should display when its own result is opened.
     final comments =
         record.source == ReflectionSource.aiDaily
@@ -331,7 +339,8 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
       MaterialPageRoute<void>(
         builder:
             (_) => OneDayView(
-              csvData: _csvData,
+              csvData: csvData,
+              selectedRow: selectedRow,
               selectedDate: record.date,
               savedAiDailyComments: comments,
             ),

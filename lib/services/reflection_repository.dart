@@ -213,6 +213,7 @@ class ReflectionRepository {
         continue;
       }
 
+      final dailyRowIndex = csvData?.length;
       csvData?.add(
         Map.unmodifiable({
           for (final column in CsvLoader.header)
@@ -240,6 +241,7 @@ class ReflectionRepository {
             text: text,
             gratitudeNumber: j + 1,
             happinessScore: score,
+            dailyRowIndex: dailyRowIndex,
           ),
         );
       }
@@ -254,6 +256,7 @@ class ReflectionRepository {
             source: ReflectionSource.memo,
             text: memo,
             happinessScore: score,
+            dailyRowIndex: dailyRowIndex,
           ),
         );
       }

@@ -15,6 +15,9 @@ class ReflectionRecord {
   final int? gratitudeNumber;
   final double? happinessScore;
 
+  /// Index into the daily rows of the same repository snapshot.
+  final int? dailyRowIndex;
+
   const ReflectionRecord({
     required this.id,
     required this.date,
@@ -22,6 +25,7 @@ class ReflectionRecord {
     required this.text,
     this.gratitudeNumber,
     this.happinessScore,
+    this.dailyRowIndex,
   });
 }
 

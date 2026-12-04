@@ -62,7 +62,7 @@ String _normYmdStr(String s) {
 
 class OneDayView extends StatefulWidget {
   final List<Map<String, String>> csvData;     // 設定＞保存データの管理 と同じ配列
-  final Map<String, String>? selectedRow;      // 呼び出し元から渡るなら使用（無ければ内部で当日/最新日を選ぶ）
+  final Map<String, String>? selectedRow;      // 読み取り専用経路の初期表示行
   final DateTime? selectedDate;                // 同上
   final String? initialAiDailyText;            // 保存直後に即表示したいAIコメント
 
@@ -109,16 +109,11 @@ class _OneDayViewState extends State<OneDayView> {
     // Reflection search supplies saved comments without using
     // the existing AI log loader.
     if (widget.savedAiDailyComments != null) {
-      _updateSelectedRow(_selectedDate);
+      _updateSelectedRow(_selectedDate, initialRow: widget.selectedRow);
       return;
     }
 
-    final s = AppLocalizations.of(context)!;
     final seeded = (widget.initialAiDailyText ?? '').trim();
-    // ★追加（AI生成待ち表示）
-   // _aiDailyText = "考え中です…";
-    _aiDailyText = s.aiThinking;
-    _aiLoading = true;
 
 // 選択日の行を厳密一致で取得してセット
 // 保存直後コメントがある場合は、ここでAIロードしない
@@ -149,9 +144,14 @@ class _OneDayViewState extends State<OneDayView> {
     return dates.isEmpty ? null : dates.first;
   }
 
-  void _updateSelectedRow(DateTime date, {bool loadAi = true}) {
+  void _updateSelectedRow(
+    DateTime date, {
+    bool loadAi = true,
+    Map<String, String>? initialRow,
+  }) {
     final wanted = _normYmd(date);
-    final row = widget.csvData.firstWhere(
+    final row = initialRow ??
+        widget.csvData.firstWhere(
           (r) => _normYmdStr(r['日付'] ?? '') == wanted,
       orElse: () => <String, String>{},
     );
@@ -160,7 +160,7 @@ class _OneDayViewState extends State<OneDayView> {
       _selectedRow = row.isEmpty ? null : Map<String, String>.from(row);
     });
 
-    _loadMemoFor(date);
+    _loadMemoFor(date, fallbackToDate: initialRow == null);
 
     if (loadAi) {
       _loadDailyAiFor(date);
@@ -206,7 +206,7 @@ class _OneDayViewState extends State<OneDayView> {
   }
 
 
-  void _loadMemoFor(DateTime date) {
+  void _loadMemoFor(DateTime date, {required bool fallbackToDate}) {
     // まずは「いま表示している行」から取る（最優先）
     final row = _selectedRow;
 
@@ -220,7 +220,7 @@ class _OneDayViewState extends State<OneDayView> {
     }
 
     // 念のため、行が無い/空なら csvData からも探す
-    if (memo.isEmpty) {
+    if (memo.isEmpty && fallbackToDate) {
       final wanted = _normYmd(date);
       final hit = widget.csvData.firstWhere(
             (r) => _normYmdStr(r['日付'] ?? '') == wanted,
@@ -266,9 +266,13 @@ class _OneDayViewState extends State<OneDayView> {
       firstDate: firstDate,
       lastDate: lastDate,
     );
-    if (picked != null) {
-      _updateSelectedRow(picked, loadAi: true);
+    if (picked == null) return;
+    if (widget.savedAiDailyComments != null &&
+        widget.selectedRow != null &&
+        DateUtils.isSameDay(picked, _selectedDate)) {
+      return;
     }
+    _updateSelectedRow(picked, loadAi: true);
   }
 
   @override
