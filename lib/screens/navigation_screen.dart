@@ -22,6 +22,7 @@ import 'package:my_flutter_app_pro/screens/favorite_words_screen.dart';
 import '../gen_l10n/app_localizations.dart';
 import 'package:my_flutter_app_pro/config/purchase_config.dart';
 import '../ui/app_theme_colors.dart';
+import 'reflection_search_screen.dart';
 
 
 class NavigationScreen extends StatefulWidget {
@@ -297,6 +298,24 @@ class _NavigationScreenState extends State<NavigationScreen> {
             //     color: Colors.green,
             //     contextText: "ネガティブな気持ちの時、視点を変えてみると🔍✨"
             // ),
+
+            _buildNavButton(
+              label: Localizations.localeOf(context).languageCode == 'ja'
+                  ? '幸せ感の再発見'
+                  : 'Rediscover Your Happiness',
+              icon: Icons.search,
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const ReflectionSearchScreen(),
+                ),
+              ),
+              color: const Color(0xFF79649C),
+              contextText:
+                  Localizations.localeOf(context).languageCode == 'ja'
+                      ? 'これまでに記録した感謝の言葉やメモ、AIコメントなどをキーワードで検索できます。過去の自分の言葉に触れ、幸せ感を再発見してみませんか。'
+                      : 'Search your past gratitude entries, notes, AI comments, and favorite words. Reconnect with your own words and rediscover your happiness.',
+            ),
 
             _buildNavButton(
               label: t.navHints,
