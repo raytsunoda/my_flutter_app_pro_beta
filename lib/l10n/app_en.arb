@@ -1,4 +1,6 @@
 {
+  "aiCommentRegenerate": "Regenerate AI comments",
+  "aiCommentRegenerationPaused": "Regeneration is temporarily paused to protect saved AI comments.",
   "@@locale": "en",
 
   "aiCommentError": "An error occurred while fetching the comment. Please try again later.",
@@ -443,6 +445,8 @@
         "type": "int"
       }
     }
-  }
-
+  },
+  "favoriteWordsReadUnavailable": "Favorites could not be read safely.",
+  "favoriteWordsChangesUnavailable": "You can view favorites, but changes are currently unavailable.",
+  "managedDependencyUnavailable": "The required data is unavailable in this configuration."
 }

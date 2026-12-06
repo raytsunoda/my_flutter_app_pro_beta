@@ -1,20 +1,47 @@
+import '../services/managed_app_data.dart';
 import 'package:flutter/material.dart';
 import '../services/ai_comment_service.dart';
+import '../services/ai_history_store.dart';
 import 'package:my_flutter_app_pro/ui/common_error_dialog.dart';
 import 'package:my_flutter_app_pro/l10n/strings.dart';
 import '../services/purchase_service.dart';
 import '../ui/app_theme_colors.dart';
 
-class AiCommentHistoryScreen extends StatefulWidget {
+class AiCommentHistoryScreen extends StatelessWidget {
   final int initialTab;
-  const AiCommentHistoryScreen({Key? key, this.initialTab = 0}) : super(key: key);
+  final ManagedAiHistoryReader? aiHistoryReader;
+  const AiCommentHistoryScreen({
+    Key? key, this.initialTab = 0, this.aiHistoryReader,
+  }) : super(key: key);
 
   @override
-  State<AiCommentHistoryScreen> createState() => _AiCommentHistoryScreenState();
+  Widget build(BuildContext context) {
+    final resolved = ManagedAppScope.resolve(context, aiHistoryReader, (scope) => scope.reader);
+    if (resolved.blocked) return ManagedAppScope.unavailable(context);
+    return _AiCommentHistoryScreenContent(
+      scope: resolved.scope,
+      key: ObjectKey(resolved.scope),
+      aiHistoryReader: resolved.value,
+      initialTab: initialTab,
+    );
+  }
 }
 
-class _AiCommentHistoryScreenState extends State<AiCommentHistoryScreen>
+class _AiCommentHistoryScreenContent extends StatefulWidget {
+  const _AiCommentHistoryScreenContent({super.key, required this.scope, required this.aiHistoryReader, required this.initialTab});
+  final ManagedAiHistoryReader? aiHistoryReader;
+  final int initialTab;
+  final ManagedAppData? scope;
+
+  @override
+  State<_AiCommentHistoryScreenContent> createState() => _AiCommentHistoryScreenState();
+}
+
+class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
     with SingleTickerProviderStateMixin {
+  bool get _isCurrent =>
+      mounted && ManagedAppScope.stillCurrent(context, widget.scope);
+
   late final TabController _tab;
 
   // サービス層の出力差異に耐えるため dynamic で統一
@@ -23,6 +50,8 @@ class _AiCommentHistoryScreenState extends State<AiCommentHistoryScreen>
   List<Map<String, dynamic>> _monthly = [];
 
   bool _isLoading = false;
+  int _managedReadRequest = 0;
+  bool _managedUnavailable = false;
   bool _routeApplied = false; // pushNamed の arguments を一度だけ適用
   bool _monthlyEnsureRequestedForVisit = false;
 
@@ -31,7 +60,8 @@ class _AiCommentHistoryScreenState extends State<AiCommentHistoryScreen>
     super.initState();
     _tab = TabController(length: 3, vsync: this, initialIndex: widget.initialTab);
     _tab.addListener(_onTabChanged);
-    _reloadAllFromLog(); // ← 初期表示時に必ず最新を取得
+    widget.aiHistoryReader?.changes.addListener(_onManagedHistoryChange);
+    _reloadAllFromLog(generateWeekly: true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _ensureMonthlyForVisibleTab();
     });
@@ -48,7 +78,19 @@ class _AiCommentHistoryScreenState extends State<AiCommentHistoryScreen>
   }
 
   Future<void> _ensureMonthlyForVisibleTab() async {
-    if (!mounted || _tab.index != 2 || _monthlyEnsureRequestedForVisit) {
+    if (!_isCurrent) return;
+    if (_tab.index != 2 || _monthlyEnsureRequestedForVisit) {
+      return;
+    }
+    if (widget.aiHistoryReader != null) {
+      final data = ManagedAppScope.of(context);
+      if (data == null) return;
+      _monthlyEnsureRequestedForVisit = true;
+      await data.withGeneration(
+          (service) => service.ensurePreviousMonth(data.now()),
+          canStart: () => _isCurrent,
+        );
+      if (_isCurrent) await _reloadAllFromLog();
       return;
     }
     if (!PurchaseService.I.isProEffective) return;
@@ -60,10 +102,10 @@ class _AiCommentHistoryScreenState extends State<AiCommentHistoryScreen>
     try {
       final result =
           await AiCommentService.ensureMonthlySaved(previousMonthEnd);
-      if (!mounted || (result['comment'] ?? '').trim().isEmpty) return;
+      if (!_isCurrent || (result['comment'] ?? '').trim().isEmpty) return;
 
       final monthly = await AiCommentService.loadMonthlyHistoryStrict();
-      if (!mounted) return;
+      if (!_isCurrent) return;
       setState(() => _monthly = monthly);
     } catch (e, st) {
       debugPrint('ensureMonthlySaved on monthly tab failed: $e');
@@ -107,13 +149,84 @@ class _AiCommentHistoryScreenState extends State<AiCommentHistoryScreen>
 
   @override
   void dispose() {
+    widget.aiHistoryReader?.changes.removeListener(_onManagedHistoryChange);
     _tab.removeListener(_onTabChanged);
     _tab.dispose();
     super.dispose();
   }
 
 // ===== 置換開始: _reloadAllFromLog をこの実装に差し替え =====
-  Future<void> _reloadAllFromLog() async {
+  @override
+  void didUpdateWidget(_AiCommentHistoryScreenContent oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.aiHistoryReader, widget.aiHistoryReader)) {
+      oldWidget.aiHistoryReader?.changes.removeListener(_onManagedHistoryChange);
+      widget.aiHistoryReader?.changes.addListener(_onManagedHistoryChange);
+      _onManagedHistoryChange();
+    }
+  }
+
+  void _onManagedHistoryChange() {
+    final reader = widget.aiHistoryReader;
+    if (!_isCurrent) return;
+    if (reader != null) {
+      setState(() {
+        _daily = [];
+        _weekly = [];
+        _monthly = [];
+        _isLoading = true;
+      });
+    }
+    _reloadAllFromLog();
+  }
+
+  Future<void> _reloadManagedHistory(ManagedAiHistoryReader reader) async {
+    if (!_isCurrent || reader.updating) return;
+    final scope = widget.scope;
+    final request = ++_managedReadRequest;
+    final view = await reader.read();
+    if (!_isCurrent || request != _managedReadRequest || !reader.isCurrent(view)) return;
+    final daily = await AiCommentService.loadDailyHistoryStrict(history: view);
+    if (!_isCurrent) return;
+    final monthly = await AiCommentService.loadMonthlyHistoryStrict(history: view);
+    if (!_isCurrent) return;
+    List<Map<String, dynamic>> weekly;
+    try {
+      final dailyRows = await scope?.loadDaily();
+      if (!_isCurrent) return;
+      weekly = await AiCommentService.loadWeeklyHistoryWithEmptySundays(
+        history: view, dailyRows: dailyRows,
+      );
+    } on Exception {
+      if (!_isCurrent) return;
+      weekly = await AiCommentService.loadWeeklyHistoryStrict(history: view);
+    }
+    if (!_isCurrent || request != _managedReadRequest ||
+        !identical(reader, widget.aiHistoryReader) || !reader.isCurrent(view)) return;
+    setState(() {
+      _daily = daily;
+      _weekly = weekly;
+      _monthly = monthly;
+      _managedUnavailable = !view.available;
+      _isLoading = false;
+    });
+  }
+
+  Future<void> _reloadAllFromLog({bool generateWeekly = false}) async {
+    if (!_isCurrent) return;
+    final reader = widget.aiHistoryReader;
+    if (reader != null) {
+      final data = ManagedAppScope.of(context);
+      if (generateWeekly && data != null) {
+        await data.withGeneration(
+          (service) => service.ensureWeekly(data.now()),
+          canStart: () => _isCurrent,
+        );
+        if (!_isCurrent) return;
+      }
+      await _reloadManagedHistory(reader);
+      return;
+    }
     setState(() => _isLoading = true);
 
     //// まず週次の不足があれば生成する（←★案Aのポイント）
@@ -134,9 +247,12 @@ class _AiCommentHistoryScreenState extends State<AiCommentHistoryScreen>
     }
 
 
+    if (!_isCurrent) return;
     // 1) 日次・月次は従来の厳密ローダを使用
     final daily   = await AiCommentService.loadDailyHistoryStrict();
+    if (!_isCurrent) return;
     final monthly = await AiCommentService.loadMonthlyHistoryStrict();
+    if (!_isCurrent) return;
 
     // 2) 週次は「空の週も取得」版で読み込み
     final wkAll = await AiCommentService.loadWeeklyHistoryWithEmptySundays();
@@ -177,7 +293,7 @@ class _AiCommentHistoryScreenState extends State<AiCommentHistoryScreen>
         return bdt.compareTo(adt);
       });
 
-    if (!mounted) return;
+    if (!_isCurrent) return;
     setState(() {
       _daily   = daily;
       _weekly  = weekly.map((e) => Map<String, dynamic>.from(e)).toList();
@@ -203,13 +319,16 @@ class _AiCommentHistoryScreenState extends State<AiCommentHistoryScreen>
 
 
   Future<void> _backfillCurrentTab() async {
+    if (!_isCurrent) return;
+    final managed = ManagedAppScope.of(context);
+    if (widget.aiHistoryReader != null && managed == null) return;
     final s = S.of(context);
     final labels = ['日次', '週次', '月次'];
     final idx = _tab.index;
 
     final ok = await showDialog<bool>(
       context: context,
-      builder: (_) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         // title: Text('${labels[idx]}の欠け分を補完'),
         // content: const Text('不足しているAIコメントを一括生成します（APIコストあり）。続行しますか？'),
         title: Text(idx == 0 ? s.backfillTitleDaily : idx == 1 ? s.backfillTitleWeekly : s.backfillTitleMonthly),
@@ -219,18 +338,27 @@ class _AiCommentHistoryScreenState extends State<AiCommentHistoryScreen>
           // TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('キャンセル')),
           // ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('実行する')),
 
-        TextButton(onPressed: () => Navigator.pop(context, false), child: Text(s.cancel)),
-        ElevatedButton(onPressed: () => Navigator.pop(context, true), child: Text(s.run)),
+        TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: Text(s.cancel)),
+        ElevatedButton(onPressed: () => Navigator.pop(dialogContext, true), child: Text(s.run)),
 
 
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !_isCurrent) return;
 
     setState(() => _isLoading = true);
     int added = 0;
-    if (idx == 0) {
+    if (managed != null) {
+      final rows = await managed.loadDaily();
+      if (!_isCurrent) return;
+      final type = ['daily', 'weekly', 'monthly'][idx];
+      added = await managed.backfill(
+        type,
+        aiHistoryBackfillDates(rows, type),
+        canStart: () => _isCurrent,
+      );
+    } else if (idx == 0) {
       added = await AiCommentService.backfillDailyMissing();
     } else if (idx == 1) {
       added = await AiCommentService.backfillWeeklyMissing();
@@ -239,7 +367,7 @@ class _AiCommentHistoryScreenState extends State<AiCommentHistoryScreen>
     }
 
     await _reloadAllFromLog();
-    if (!mounted) return;
+    if (!_isCurrent) return;
     final doneMessage = idx == 0
         ? '${s.tabDaily}${s.backfillDoneSuffix(added)}'
         : idx == 1
@@ -339,7 +467,7 @@ class _AiCommentHistoryScreenState extends State<AiCommentHistoryScreen>
         ),
         const SizedBox(width: 8),
         ElevatedButton.icon(
-          onPressed: _isLoading ? null : _backfillCurrentTab,
+          onPressed: _isLoading || (widget.aiHistoryReader != null && ManagedAppScope.of(context) == null) ? null : _backfillCurrentTab,
           icon: const Icon(Icons.construction),
        //   label: const Text('欠け分を補完'),
           label: Text(S.of(context).backfill),
@@ -437,7 +565,9 @@ class _AiCommentHistoryScreenState extends State<AiCommentHistoryScreen>
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : TabBarView(
+          : widget.aiHistoryReader != null && _managedUnavailable
+              ? Center(child: Text(s.aiCommentError))
+              : TabBarView(
         controller: _tab,
         children: [
           _dailyTab(),

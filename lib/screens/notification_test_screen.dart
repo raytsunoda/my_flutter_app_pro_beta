@@ -1,10 +1,10 @@
+import '../services/managed_app_data.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../services/notification_service.dart';
 import 'package:my_flutter_app_pro/screens/navigation_screen.dart';
 import '../screens/ai_partner_screen.dart';
 import 'package:my_flutter_app_pro/screens/navigation_screen.dart';
-import '../screens/ai_comment_history_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class NotificationTestScreen extends StatelessWidget {
@@ -12,6 +12,19 @@ class NotificationTestScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (ManagedAppScope.of(context) != null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('通知テスト')),
+        body: Column(children: [
+          for (final tab in [1, 2])
+            TextButton(
+              onPressed: () => Navigator.of(context).push(NotificationService.buildAiHistoryRoute(tab)),
+              child: Text(tab == 1 ? '週次履歴' : '月次履歴'),
+            ),
+        ]),
+      );
+    }
+
     final localeCode = Localizations.localeOf(context).languageCode;
 
     // 念のため：Releaseでは表示しない（画面自体はルート登録してもOK）
@@ -108,9 +121,7 @@ class NotificationTestScreen extends StatelessWidget {
 
                   await Navigator.push(
                     context,
-                    MaterialPageRoute(
-                      builder: (_) => const AiCommentHistoryScreen(initialTab: 1),
-                    ),
+                    NotificationService.buildAiHistoryRoute(1),
                   );
                 },
                 child: const Text('DEV: Open Weekly History Direct'),
@@ -131,9 +142,7 @@ class NotificationTestScreen extends StatelessWidget {
 
                   await Navigator.push(
                     context,
-                    MaterialPageRoute(
-                      builder: (_) => const AiCommentHistoryScreen(initialTab: 2),
-                    ),
+                    NotificationService.buildAiHistoryRoute(2),
                   );
                 },
                 child: const Text('DEV: Open Monthly History Direct'),

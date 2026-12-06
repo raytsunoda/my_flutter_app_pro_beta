@@ -2,8 +2,12 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'legacy_data_boundary.dart';
+import 'ai_history_store.dart';
+import 'managed_app_data.dart';
 
 import 'package:csv/csv.dart';
+import 'package:path/path.dart' as p;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -219,6 +223,7 @@ class LegacyImportService {
   static Future<ImportSummary> importFromBytes(
       Uint8List bytes, {
         bool overwrite = true,
+        DailyAiDeletionService? managedDaily,
       }) async {
     // 1) UTF-8 として復号（BOM 除去）
     var text = utf8.decode(bytes, allowMalformed: true);
@@ -238,10 +243,36 @@ class LegacyImportService {
     final normalizedHeader = _normalizeHeader(hdr);
     debugPrint('🧭 header(normalized) = $normalizedHeader');
 
-    // 5) 既存 CSV を読み込んで日付キーでマージ
-    final file = await _targetFile();
-    final existing = await _loadExisting(file);
+    if (managedDaily != null) {
+      ImportSummary result = ImportSummary.zero();
+      final write = await managedDaily.saveDaily((bytes) {
+        final merge = _mergeLegacyRows(rows, hdr, normalizedHeader,
+          bytes.isEmpty ? [_targetHeader()] : ManagedAppData.decodeDaily(bytes),
+          overwrite,
+        );
+        result = merge.report;
+        return ManagedAppData.encodeDaily(merge.rows, preserving: bytes);
+      }, createIfMissing: true);
+      if (!write.committed) throw const FileSystemException('Daily import not committed');
+      return result;
+    }
 
+    final file = await CsvLoader.getCsvFile();
+    final merge = _mergeLegacyRows(rows, hdr, normalizedHeader, await _loadExisting(file), overwrite);
+    final csv = const ListToCsvConverter(eol: '\n').convert(merge.rows);
+    await file.writeAsString(csv);
+    await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv', force: true);
+    await CsvLoader.debugDumpActiveCsv();
+    return merge.report;
+  }
+
+  static ({List<List<dynamic>> rows, ImportSummary report}) _mergeLegacyRows(
+    List<List<dynamic>> rows,
+    List<String> hdr,
+    List<String> normalizedHeader,
+    List<List<dynamic>> existing,
+    bool overwrite,
+  ) {
     final mapByDate = <String, List<dynamic>>{};
     for (var r in existing.skip(1)) {
       if (r.isEmpty) continue;
@@ -446,27 +477,11 @@ class LegacyImportService {
 
 
 
-    final csv = const ListToCsvConverter(eol: '\n').convert(out);
-    await file.writeAsString(csv);
-    debugPrint('✅ LegacyImport: saved -> ${file.path} (rows=${out.length})');
-
-
-// ★ インポート直後に“必ず”最新CSVを読み直してメモリ/UIを更新
-    await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv', force: true);
-
-// ★ どのCSVを読んでいるか＆先頭2行を診断出力（確認しやすく）
-    await CsvLoader.debugDumpActiveCsv();
-
-    return ImportSummary(inserted: inserted, overwritten: overwritten);
-
+    return (rows: out, report: ImportSummary(inserted: inserted, overwritten: overwritten));
   }
+
 
   // ===== helper =====
-
-  static Future<File> _targetFile() async {
-    final dir = await getApplicationDocumentsDirectory();
-    return File('${dir.path}/HappinessLevelDB1_v2.csv');
-  }
 
   static Future<List<List<dynamic>>> _loadExisting(File file) async {
     if (!await file.exists()) {
@@ -759,7 +774,8 @@ class LegacyImportService {
     final entries = await d.list().toList();
     final files = entries.whereType<File>().where((f) {
       final name = f.path.toLowerCase();
-      return name.endsWith('.csv') || name.endsWith('.bak');
+      return !LegacyDataBoundary.protectedName(p.basename(name)) &&
+          (name.endsWith('.csv') || name.endsWith('.bak'));
     }).toList();
     files.sort((a, b) => a.path.compareTo(b.path));
     return files;

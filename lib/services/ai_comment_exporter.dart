@@ -1,20 +1,35 @@
 // lib/services/ai_comment_exporter.dart
-import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'ai_comment_service.dart';
+import 'ai_history_store.dart';
+import 'data_file_boundary.dart';
+import 'managed_app_data.dart';
 import 'package:my_flutter_app_pro/utils/csv_loader.dart';
 
 
 /// AIコメント履歴（今日のひとこと／週次／月次）をCSVに書き出す（Excel向けUTF-16LE）
 class AiCommentExporter {
   /// 設定画面の「AIコメント履歴を書き出す（CSV）」から呼び出してください。
-  static Future<void> exportCsv(BuildContext context) async {
+  static Future<void> exportCsv(BuildContext context, {ManagedAiHistoryReader? reader, ManagedAppData? managed}) async {
+    if (!context.mounted) return;
+    final scope = ManagedAppScope.of(context);
+    if (scope != null && managed != null && !identical(scope, managed)) return;
+    final resolved = ManagedAppScope.resolve(context, reader, (area) => area.reader, listen: false);
+    if (resolved.blocked) return;
+    managed = scope ?? managed;
+    reader = resolved.value ?? managed?.reader;
+    if (managed != null && !identical(reader, managed.reader)) return;
     try {
-      final rows = await _loadAllHistory();
+      final history = await reader?.read();
+      if (!ManagedAppScope.stillCurrent(context, scope) ||
+          (history != null && !history.available)) return;
+      final rows = await _loadAllHistory(history, managed);
+      if (!ManagedAppScope.stillCurrent(context, scope) ||
+          (history != null && !reader!.isCurrent(history))) return;
       if (rows.isEmpty) {
         if (!context.mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -26,12 +41,20 @@ class AiCommentExporter {
       final csv = _toCsv(rows); // 文字列（CRLF）
       final bytes = _encodeUtf16LeWithBom(csv);
 
+      if (managed != null) {
+        if (history != null && reader!.isCurrent(history)) await managed.shareCsv(bytes);
+        return;
+      }
+
       // 保存先: Documents
       final dir = await getApplicationDocumentsDirectory();
       final stamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
       final filename = 'ai_comments_$stamp.csv'; // 拡張子はCSVのままでOK（中身はUTF-16LE）
-      final file = File('${dir.path}/$filename');
+      if (history != null && !reader!.isCurrent(history)) return;
+      final file = DataFileBoundary(dir).file(filename);
       await file.writeAsBytes(bytes, flush: true);
+
+      if (history != null && !reader!.isCurrent(history)) return;
 
       // 共有シート表示
       await Share.shareXFiles([XFile(file.path)], text: 'AIコメント履歴のバックアップ');
@@ -59,19 +82,21 @@ class AiCommentExporter {
   }
 
   /// 既存サービスの Strict ローダを利用して集約
-  static Future<List<_LogRow>> _loadAllHistory() async {
+  static Future<List<_LogRow>> _loadAllHistory(ManagedAiHistoryView? history, ManagedAppData? managed) async {
     // 既存履歴の読み込み
     var rows = <_LogRow>[
-      ...await AiCommentService.loadDailyHistoryStrict()
+      ...await AiCommentService.loadDailyHistoryStrict(history: history)
           .then((l) => l.map((m) => _LogRow.fromMap(m, 'daily'))),
-      ...await AiCommentService.loadWeeklyHistoryStrict()
+      ...await AiCommentService.loadWeeklyHistoryStrict(history: history)
           .then((l) => l.map((m) => _LogRow.fromMap(m, 'weekly'))),
-      ...await AiCommentService.loadMonthlyHistoryStrict()
+      ...await AiCommentService.loadMonthlyHistoryStrict(history: history)
           .then((l) => l.map((m) => _LogRow.fromMap(m, 'monthly'))),
     ].toList();
 
     // 日次メトリクスを CSV から合流
-    final all = await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv');
+    final all = managed == null
+        ? await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv')
+        : await managed.loadDaily();
     if (all.length > 1) {
       final header = all.first.map((e) => e.toString()).toList();
       int col(String name) => header.indexOf(name);

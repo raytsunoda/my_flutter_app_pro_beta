@@ -1,3 +1,4 @@
+import '../services/managed_app_data.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -5,6 +6,7 @@ import 'package:intl/intl.dart';
 import '../gen_l10n/app_localizations.dart';
 import '../models/reflection_record.dart';
 import '../services/reflection_repository.dart';
+import '../services/ai_history_store.dart';
 import '../services/reflection_search_service.dart';
 import 'one_day_view.dart';
 
@@ -12,23 +14,63 @@ enum _SourceFilter { all, gratitude, memo, ai, favorite }
 
 enum _PeriodFilter { all, oneMonth, threeMonths, oneYear, custom }
 
-class ReflectionSearchScreen extends StatefulWidget {
-  final ReflectionRepository repository;
+class ReflectionSearchScreen extends StatelessWidget {
+  final ReflectionRepository? repository;
   final void Function(BuildContext, ReflectionRecord)? onOpenDay;
   final DateTime Function() now;
 
   const ReflectionSearchScreen({
     super.key,
-    this.repository = const ReflectionRepository(),
+    this.repository,
     this.onOpenDay,
     this.now = DateTime.now,
   });
 
   @override
-  State<ReflectionSearchScreen> createState() => _ReflectionSearchScreenState();
+  Widget build(BuildContext context) {
+    final resolved = ManagedAppScope.resolve(
+      context, repository,
+      (scope) => repository?.includeAi == false
+          ? ReflectionRepository(
+              documentsDirectory: scope.store.directory,
+              aiHistoryReader: scope.reader,
+              includeAi: false,
+            )
+          : scope.reflection,
+      accepts: (scope, supplied) => supplied.canBindTo(scope.store.directory, scope.reader),
+    );
+    final scope = resolved.scope;
+    if (resolved.blocked || (scope != null && onOpenDay != null)) {
+      return ManagedAppScope.unavailable(context);
+    }
+    return _ReflectionSearchContent(
+      scope: scope,
+      key: ValueKey((scope, resolved.value?.includeAi)),
+      repository: resolved.value ?? const ReflectionRepository(),
+      now: scope?.now ?? now,
+      onOpenDay: onOpenDay,
+    );
+  }
 }
 
-class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
+class _ReflectionSearchContent extends StatefulWidget {
+  const _ReflectionSearchContent({
+    super.key, required this.scope, required this.repository, required this.now, this.onOpenDay,
+  });
+  final ReflectionRepository repository;
+  final void Function(BuildContext, ReflectionRecord)? onOpenDay;
+  final DateTime Function() now;
+
+  final ManagedAppData? scope;
+
+  @override
+  State<_ReflectionSearchContent> createState() => _ReflectionSearchScreenState();
+}
+
+class _ReflectionSearchScreenState extends State<_ReflectionSearchContent> {
+  bool get _isCurrent =>
+      mounted && ManagedAppScope.stillCurrent(context, widget.scope);
+
   final _controller = TextEditingController();
   final _service = const ReflectionSearchService();
   final _ymd = DateFormat('yyyy/MM/dd');
@@ -48,6 +90,8 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
 
   bool _loading = true;
   bool _loadFailed = false;
+  int _aiReadRequest = 0;
+  ManagedAiHistoryReader? get _aiReader => widget.repository.aiHistoryReader;
 
   AppLocalizations get _l10n => AppLocalizations.of(context);
 
@@ -55,17 +99,89 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
   void initState() {
     super.initState();
     _controller.addListener(_runSearch);
+    _aiReader?.changes.addListener(_onAiHistoryChange);
     _load();
   }
 
   @override
   void dispose() {
+    _aiReader?.changes.removeListener(_onAiHistoryChange);
     _controller.removeListener(_runSearch);
     _controller.dispose();
     super.dispose();
   }
 
+  @override
+  void didUpdateWidget(_ReflectionSearchContent oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldReader = oldWidget.repository.aiHistoryReader;
+    if (!identical(oldReader, _aiReader)) {
+      oldReader?.changes.removeListener(_onAiHistoryChange);
+      _aiReader?.changes.addListener(_onAiHistoryChange);
+      _onAiHistoryChange();
+    }
+  }
+
+  static bool _isAi(ReflectionRecord record) => switch (record.source) {
+    ReflectionSource.aiDaily ||
+    ReflectionSource.aiWeekly ||
+    ReflectionSource.aiMonthly => true,
+    _ => false,
+  };
+
+  void _onAiHistoryChange() {
+    if (!_isCurrent) return;
+    final request = ++_aiReadRequest;
+    _records = _records.where((record) => !_isAi(record)).toList();
+    _savedAiDailyComments = const {};
+    _runSearch();
+    final reader = _aiReader;
+    if (reader != null && !reader.updating) {
+      _refreshManagedAi(reader, request);
+    }
+  }
+
+  Future<void> _refreshManagedAi(
+    ManagedAiHistoryReader reader,
+    int request,
+  ) async {
+    final view = await reader.read();
+    if (!_isCurrent ||
+        request != _aiReadRequest ||
+        !identical(reader, _aiReader) ||
+        !reader.isCurrent(view))
+      return;
+    final ai =
+        view.available
+            ? ReflectionRepository.managedAiRecords(view)
+            : const <ReflectionRecord>[];
+    _records = [..._records.where((record) => !_isAi(record)), ...ai];
+    _failedSources = [
+      ..._failedSources.where(
+        (source) => source != ReflectionRepository.aiFile,
+      ),
+      if (!view.available) ReflectionRepository.aiFile,
+    ];
+    _runSearch();
+  }
+
+  Future<bool> _stillVisible(ReflectionRecord record) async {
+    final reader = _aiReader;
+    if (reader == null || !_isAi(record)) return true;
+    final view = await reader.read();
+    return _isCurrent &&
+        identical(reader, _aiReader) &&
+        reader.isCurrent(view) &&
+        ReflectionRepository.managedAiRecords(view).any(
+          (current) =>
+              current.date == record.date &&
+              current.source == record.source &&
+              current.text == record.text,
+        );
+  }
+
   Future<void> _load() async {
+    if (!_isCurrent) return;
     setState(() {
       _loading = true;
       _loadFailed = false;
@@ -74,21 +190,31 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
     try {
       final result = await widget.repository.load();
 
-      if (!mounted) return;
+      if (!_isCurrent) return;
 
+      final reader = _aiReader;
+      final view = result.managedAiView;
+      final fresh = reader == null || (view != null && reader.isCurrent(view));
       setState(() {
-        _records = result.records;
+        _records =
+            fresh
+                ? result.records
+                : result.records.where((record) => !_isAi(record)).toList();
         _failedSources = result.failedSources;
         _csvData = result.csvData;
         _recordedDates =
             _csvData.map((row) => row['日付']).whereType<String>().toSet();
-        _savedAiDailyComments = result.savedAiDailyComments;
+        _savedAiDailyComments =
+            reader == null ? result.savedAiDailyComments : const {};
         _loading = false;
       });
 
       _runSearch();
+      if (!fresh && !reader.updating) {
+        _refreshManagedAi(reader, ++_aiReadRequest);
+      }
     } catch (_) {
-      if (!mounted) return;
+      if (!_isCurrent) return;
 
       setState(() {
         _loading = false;
@@ -144,7 +270,7 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
   }
 
   void _runSearch() {
-    if (!mounted) return;
+    if (!_isCurrent) return;
 
     final results = _service.search(
       records: _records,
@@ -235,7 +361,7 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
         initialDateRange: _customRange,
       );
 
-      if (!mounted || range == null) return;
+      if (!_isCurrent || range == null) return;
 
       setState(() {
         _customRange = range;
@@ -295,10 +421,12 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
     return TextSpan(children: spans);
   }
 
-  Future<void> _copy(String text) async {
-    await Clipboard.setData(ClipboardData(text: text));
+  Future<void> _copy(ReflectionRecord record) async {
+    if (_aiReader != null && !await _stillVisible(record)) return;
+    if (!_isCurrent) return;
+    await Clipboard.setData(ClipboardData(text: record.text));
 
-    if (!mounted) return;
+    if (!_isCurrent) return;
 
     ScaffoldMessenger.of(
       context,
@@ -315,7 +443,11 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
     return _recordedDates.contains(_ymd.format(record.date));
   }
 
-  void _openDay(ReflectionRecord record) {
+  Future<void> _openDay(ReflectionRecord record) async {
+    if (!_isCurrent) return;
+    final reader = _aiReader;
+    if (reader != null && !await _stillVisible(record)) return;
+    if (!_isCurrent) return;
     final onOpenDay = widget.onOpenDay;
     if (onOpenDay != null) {
       onOpenDay(context, record);
@@ -342,7 +474,12 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
               csvData: csvData,
               selectedRow: selectedRow,
               selectedDate: record.date,
-              savedAiDailyComments: comments,
+              savedAiDailyComments: reader == null ? comments : const {},
+              aiHistoryReader: reader,
+              preferredSavedAiText:
+                  record.source == ReflectionSource.aiDaily
+                      ? record.text
+                      : null,
             ),
       ),
     );
@@ -482,7 +619,7 @@ class _ReflectionSearchScreenState extends State<ReflectionSearchScreen> {
                 IconButton(
                   tooltip: MaterialLocalizations.of(context).copyButtonLabel,
                   icon: const Icon(Icons.copy_outlined),
-                  onPressed: () => _copy(record.text),
+                  onPressed: () => _copy(record),
                 ),
               ],
             ),

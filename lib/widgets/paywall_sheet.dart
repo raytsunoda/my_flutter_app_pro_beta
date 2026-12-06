@@ -8,6 +8,7 @@ import 'package:my_flutter_app_pro/ui/common_error_dialog.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../gen_l10n/app_localizations.dart';
 import '../ui/app_theme_colors.dart';
+import '../services/managed_app_data.dart';
 
 
 
@@ -15,12 +16,8 @@ enum PaywallMode { enable, manage }
 
 
 Future<void> openPaywall(BuildContext context, {required PaywallMode mode}) async {
+  if (!context.mounted || ManagedAppScope.of(context) != null) return;
   debugPrint('[paywall] openPaywall PUSH mode=$mode');
-
-  if (!context.mounted) {
-    debugPrint('[paywall] context not mounted -> return');
-    return;
-  }
 
   // BottomSheetではなく「画面遷移」で確実に見せる（Apple確認にも十分）
   await Navigator.of(context, rootNavigator: true).push(
@@ -88,6 +85,7 @@ class _PaywallSheetState extends State<PaywallSheet> {
 
   @override
   Widget build(BuildContext context) {
+    if (ManagedAppScope.of(context) != null) return const SizedBox.shrink();
     final t = AppLocalizations.of(context)!;
     final mode = widget.mode;
     // final title = mode == PaywallMode.enable ? 'Proを有効化' : 'アプリ内課金の管理';
@@ -298,6 +296,7 @@ class _PaywallSheetState extends State<PaywallSheet> {
                         ? null
                         : () {
                       PLog.info('tap: monthly');
+                      if (ManagedAppScope.of(context) != null) return;
                       PurchaseService.I.buy(monthly);  // ← これだけでOK（内部でUI/結果処理）
                     },
                     child: Text(
@@ -314,6 +313,7 @@ class _PaywallSheetState extends State<PaywallSheet> {
                         ? null
                         : () {
                       PLog.info('tap: yearly');
+                      if (ManagedAppScope.of(context) != null) return;
                       PurchaseService.I.buy(yearly);   // ← 同上
                     },
                     child: Text(
@@ -337,6 +337,7 @@ class _PaywallSheetState extends State<PaywallSheet> {
                         if (!mounted) return;
                         try {
                           setState(() => _restoring = true);
+                          if (ManagedAppScope.of(context) != null) return;
                           await PurchaseService.I.restoreWithUI(context);
                         // ✅ 復元でProが有効になったら、このPaywallを閉じて呼び出し元へ戻す
                           if (mounted && PurchaseService.I.isProEffective) {
@@ -359,6 +360,7 @@ class _PaywallSheetState extends State<PaywallSheet> {
                     TextButton(
                       onPressed: () async {
                         try {
+                          if (ManagedAppScope.of(context) != null) return;
                           await PurchaseService.I.openManage();
                         } catch (e, st) {
                           debugPrint('[manage] ui error: $e\n$st');

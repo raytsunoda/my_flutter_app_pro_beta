@@ -1,9 +1,11 @@
+import '../services/managed_app_data.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'dart:ui';
 
 import '../services/ai_comment_service.dart';
+import '../services/ai_history_store.dart';
 //import '../utils/csv_loader.dart';
 import '../utils/date_utils.dart';
 import 'ai_comment_history_screen.dart';
@@ -52,14 +54,35 @@ String? _getByKeys(Map<String, String> row, List<String> candidates) {
 
 
 
-class AIPartnerScreen extends StatefulWidget {
+class AIPartnerScreen extends StatelessWidget {
 
-  const AIPartnerScreen({super.key});
+  final ManagedAiHistoryReader? aiHistoryReader;
+  const AIPartnerScreen({super.key, this.aiHistoryReader});
   @override
-  State<AIPartnerScreen> createState() => _AIPartnerScreenState();
+  Widget build(BuildContext context) {
+    final resolved = ManagedAppScope.resolve(context, aiHistoryReader, (scope) => scope.reader);
+    if (resolved.blocked) return ManagedAppScope.unavailable(context);
+    return _AIPartnerScreenContent(
+      scope: resolved.scope,
+      key: ObjectKey(resolved.scope),
+      aiHistoryReader: resolved.value,
+    );
+  }
 }
 
-class _AIPartnerScreenState extends State<AIPartnerScreen> {
+class _AIPartnerScreenContent extends StatefulWidget {
+  const _AIPartnerScreenContent({super.key, required this.scope, required this.aiHistoryReader});
+  final ManagedAiHistoryReader? aiHistoryReader;
+  final ManagedAppData? scope;
+
+  @override
+  State<_AIPartnerScreenContent> createState() => _AIPartnerScreenState();
+}
+
+class _AIPartnerScreenState extends State<_AIPartnerScreenContent> {
+  bool get _isCurrent =>
+      mounted && ManagedAppScope.stillCurrent(context, widget.scope);
+
     // ローカライズ文字列をどこからでも取れるようにする
 //    S get s => S.of(context);
   // ---- State ----
@@ -77,6 +100,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
   //late final String _todayStr;            // 'yyyy/MM/dd' 固定文字列
   //String aiResponse = s.thinking;
   String aiResponse = '';
+  int _managedReadRequest = 0;
   String? _weeklyMessage;
   String? _monthlyMessage;
   String _selectedRowDate = '';
@@ -152,7 +176,6 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
     final v = _getByKeys(row, [
       'memo', 'メモ', '今日のひとことメモ', '今日のひとこととメモ', 'todayMemo', '今日のメモ'
     ]);
-    debugPrint('[AI] _pickMemo -> "${v ?? ''}" (keys=${row.keys.join(', ')})');
     return v ?? '';
   }
 
@@ -170,6 +193,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
   // CSVから今日の行を厳密一致で取得（引数は日付だけ）
   // ===== ai_partner_screen.dart: 置換版 _findRowStrict 開始 =====
   Future<Map<String, String>?> _findRowStrict(String ymd) async {
+    if (!_isCurrent) return null;
     String norm(String s) {
       final t = s.trim().replaceAll('-', '/');
       final p = t.split('/');
@@ -178,7 +202,11 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
     }
 
     final key = norm(ymd);
-    final rows = await CsvLoader.loadCsv('HappinessLevelDB1_v2.csv');
+    final data = widget.scope;
+    final rows = data == null
+        ? await CsvLoader.loadCsv('HappinessLevelDB1_v2.csv')
+        : CsvLoader.toMapList(await data.loadDaily());
+    if (!_isCurrent) return null;
     for (final r in rows) {
       final raw = (r['日付'] ?? r['date'] ?? '').toString();
       if (norm(raw) == key) {
@@ -197,10 +225,11 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
     // // 重複呼び出しガード（ログで3回呼ばれていたため）
     // if (_memoLoaded) return;
     // 重複呼び出しガード：予約済み/実行済みなら何もしない
-      if (_memoLoaded) return;
+    if (!_isCurrent || _memoLoaded) return;
     try {
-      final ymd = DateFormat('yyyy/MM/dd').format(DateTime.now());
+      final ymd = _fmt(widget.scope?.now() ?? DateTime.now());
       final row = await _findRowStrict(ymd);
+      if (!_isCurrent) return;
 
       setState(() {
         _todayRow = row;
@@ -210,8 +239,9 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
         _memoLoadRequested = false; // ★追加：成功後は解除（次回画面再生成でも安定）
       });
 
-      debugPrint('[AI] _loadTodayMemoFirst: date=$ymd memo="${_memoText}"');
+      debugPrint('[AI] _loadTodayMemoFirst: date=$ymd');
     } catch (e, st) {
+      if (!_isCurrent) return;
       debugPrint('[AI] _loadTodayMemoFirst error: $e\n$st');
       setState(() {
         _memoText = s.memoNone;
@@ -248,8 +278,14 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
   }
 
   Future<void> _refreshHasDaily() async {
+    if (!_isCurrent) return;
+    final reader = widget.aiHistoryReader;
+    if (reader != null) {
+      await _refreshManagedPartner(reader);
+      return;
+    }
     final v = await AiCommentService.hasDailyForDate(DateTime.now());
-    if (!mounted) return;
+    if (!_isCurrent) return;
     setState(() => _hasTodayDaily = v);
   }
 
@@ -271,6 +307,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
   @override
   void initState() {
     super.initState();
+    widget.aiHistoryReader?.changes.addListener(_onManagedHistoryChange);
 
     // 1) まずメモを確定
     _loadTodayMemoFirst();
@@ -292,7 +329,89 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
     //   }
 
 
+  @override
+  void didUpdateWidget(_AIPartnerScreenContent oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.aiHistoryReader, widget.aiHistoryReader)) {
+      oldWidget.aiHistoryReader?.changes.removeListener(_onManagedHistoryChange);
+      widget.aiHistoryReader?.changes.addListener(_onManagedHistoryChange);
+      _onManagedHistoryChange();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.aiHistoryReader?.changes.removeListener(_onManagedHistoryChange);
+    super.dispose();
+  }
+
+  void _onManagedHistoryChange() {
+    if (!_isCurrent) return;
+    final reader = widget.aiHistoryReader;
+    if (reader != null) _refreshManagedPartner(reader);
+  }
+
+  Future<void> _refreshManagedPartner(ManagedAiHistoryReader reader) async {
+    if (!_isCurrent) return;
+    final request = ++_managedReadRequest;
+    setState(() {
+      aiResponse = s.aiNone;
+      _hasTodayDaily = null;
+      _weeklyPreview = null;
+      _weeklyMessage = null;
+      _monthlyMessage = null;
+    });
+    if (reader.updating) return;
+    final view = await reader.read();
+    if (!_isCurrent || request != _managedReadRequest ||
+        !identical(reader, widget.aiHistoryReader) || !reader.isCurrent(view)) return;
+    final now = ManagedAppScope.of(context)?.now() ?? DateTime.now();
+    final today = _fmt(now);
+    final visibleSunday = _fmt(_visibleSunday(now));
+    final selectedSunday = _fmt(asYMD(now).subtract(Duration(days: now.weekday % 7)));
+    final month = _fmt(DateTime(now.year, now.month, 0));
+    final daily = view.savedComment(today, 'daily');
+    final preview = view.savedComment(visibleSunday, 'weekly');
+    setState(() {
+      _selectedRowDate = today;
+      _hasTodayDaily = view.classifyKey(today, 'daily') == AiHistoryKeyStatus.saved;
+      aiResponse = !view.available ? s.aiCommentError
+          : daily?.trim().isNotEmpty == true ? daily! : s.aiNone;
+      _weeklyPreview = preview == null ? null : {'date': visibleSunday, 'comment': preview};
+      if (_showWeekly) {
+        final weekly = view.savedComment(selectedSunday, 'weekly');
+        _weeklyMessage = '${s.weeklyTarget(selectedSunday)}\n${weekly ?? s.weeklyCommentMissing}';
+        _hasFetchedWeekly = true;
+      }
+      if (_showMonthly) {
+        final monthly = view.savedComment(month, 'monthly');
+        _monthlyMessage = '${s.monthlyTarget(month)}\n${monthly ?? s.monthlyCommentMissing}';
+        _hasFetchedMonthly = true;
+      }
+    });
+  }
+
   Future<void> _fetchAiComment() async {
+    if (!_isCurrent) return;
+    final reader = widget.aiHistoryReader;
+    if (reader != null) {
+      final data = ManagedAppScope.of(context);
+      if (data != null) {
+        final now = data.now();
+        final row = await _findRowStrict(_fmt(now));
+        if (!_isCurrent) return;
+        if (row != null && _hasAnyInput(row)) {
+          await data.withGeneration((service) async {
+            final daily = await service.ensureDaily(now);
+            if (!_isCurrent) return daily;
+            return service.ensureWeekly(_visibleSunday(now));
+          }, canStart: () => _isCurrent);
+        }
+        if (!_isCurrent) return;
+      }
+      await _refreshManagedPartner(reader);
+      return;
+    }
     final langCode = S.of(context).locale.languageCode; // ←追加
     // まずは「考え中です…」表示にする
     setState(() {
@@ -304,6 +423,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
       if (_todayRow == null) {
         await _loadTodayMemoFirst();
       }
+      if (!_isCurrent) return;
       setState(() {
         _selectedRowDate = _todayStr;
       });
@@ -311,7 +431,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
       final row = _todayRow;
       // 2) その日になにも入力が無ければ AI コメントは出さない
       if (row == null || !_hasAnyInput(row)) {
-        if (!mounted) return;
+        if (!_isCurrent) return;
         setState(() {
           aiResponse = s.aiNone;
           _hasTodayDaily = false;
@@ -320,6 +440,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
         return;
       }
 
+      if (!_isCurrent) return;
       final now = DateTime.now();
 
       // 3) 日次・週次コメントをそれぞれ try/catch で安全に呼ぶ
@@ -332,6 +453,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
         debugPrint('[AI] ensureDailySaved error: $e\n$st');
       }
 
+      if (!_isCurrent) return;
       try {
         final visibleSunday = _visibleSunday(now);
         weekly = await AiCommentService.ensureWeeklySaved(visibleSunday);
@@ -339,7 +461,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
         debugPrint('[AI] ensureWeeklySaved error: $e\n$st');
       }
 
-      if (!mounted) return;
+      if (!_isCurrent) return;
 
       final dailyText = (daily?['comment'] as String?)?.trim() ?? '';
 
@@ -356,7 +478,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
     } catch (e, st) {
       // どこかで予期せぬ例外が出ても必ず「考え中」を解除
       debugPrint('[AI] _fetchAiComment fatal: $e\n$st');
-      if (!mounted) return;
+      if (!_isCurrent) return;
       setState(() {
         aiResponse =
      //   '⚠️ コメントの取得中にエラーが発生しました。\n時間をおいてもう一度お試しください。';
@@ -370,6 +492,20 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
 
   // 週次のふりかえり（ボタン押下時）
   Future<void> _fetchWeeklyComment() async {
+    if (!_isCurrent) return;
+    final reader = widget.aiHistoryReader;
+    if (reader != null) {
+      final data = ManagedAppScope.of(context);
+      if (data != null) {
+        await data.withGeneration(
+          (service) => service.ensureWeekly(data.now()),
+          canStart: () => _isCurrent,
+        );
+        if (!_isCurrent) return;
+      }
+      await _refreshManagedPartner(reader);
+      return;
+    }
     final now = DateTime.now();
 
     // 対象週の最終日（日曜日）を求める
@@ -379,6 +515,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
 
     // コメント生成 or 既存コメント取得
     final r = await AiCommentService.ensureWeeklySaved(lastSunday);
+    if (!_isCurrent) return;
 
     setState(() {
       final dateLabel = r['date'] ?? _fmt(lastSunday);
@@ -399,13 +536,19 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
 
   // 月次：保存済みの先月末を読む（無ければ案内）
   Future<void> _loadMonthlyPreview() async {
+    if (!_isCurrent) return;
+    final reader = widget.aiHistoryReader;
+    if (reader != null) {
+      await _refreshManagedPartner(reader);
+      return;
+    }
     setState(() {
       _hasFetchedMonthly = false;
       _monthlyMessage = null;
     });
 
     final rec = await AiCommentService.findLastMonthEomRecord();
-    if (!mounted) return;
+    if (!_isCurrent) return;
 
     if (rec != null) {
       final ymd = (rec['date'] ?? '').toString();
@@ -623,7 +766,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
                       ? () async {
                     setState(() => _showWeekly = true);
                     await _fetchWeeklyComment();
-                    if (!mounted) return;
+                    if (!_isCurrent) return;
                     setState(() {});
                   }
                       : null,
@@ -655,7 +798,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
                   onPressed: () async {
                     setState(() => _showMonthly = true);
                     await _loadMonthlyPreview();
-                    if (!mounted) return;
+                    if (!_isCurrent) return;
                     setState(() {});
                   },
                   icon: const Icon(Icons.calendar_month),
@@ -697,7 +840,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
                 ElevatedButton.icon(
                   onPressed: () {
                     Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const AiCommentHistoryScreen()),
+                      MaterialPageRoute(builder: (context) => AiCommentHistoryScreen(aiHistoryReader: ManagedAppScope.of(context)?.reader)),
                     );
                   },
                   icon: const Icon(Icons.history),
@@ -756,12 +899,13 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
       );
     }
 
-    if (!kDebugMode) return const SizedBox.shrink();
+    if (!kDebugMode || widget.aiHistoryReader != null) return const SizedBox.shrink();
     return FilledButton.icon(
       onPressed: () async {
+        if (!_isCurrent) return;
         await AiCommentService.ensureDailySavedForDate(today);
         await _refreshHasDaily();
-        if (!mounted) return;
+        if (!_isCurrent) return;
         ScaffoldMessenger.of(context).showSnackBar(
        //   const SnackBar(content: Text('AIコメントを保存しました')),
           SnackBar(content: Text(s.savedSnack)),
@@ -790,6 +934,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
   }
 
   Future<void> _showFavoriteWordDialog(BuildContext context) async {
+    if (!_isCurrent) return;
     final controller = TextEditingController();
 
     // 画面側の「表示対象日」を優先（_todayStr は既存変数）
@@ -808,7 +953,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
 
     final saved = await showDialog<bool>(
       context: context,
-      builder: (_) {
+      builder: (dialogContext) {
         return AlertDialog(
         //  title: const Text('お気に入りのあなたの言葉'),
           title: Text(s.favoriteDialogTitle),
@@ -843,13 +988,13 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
           actions: [
             // ✅ キャンセルは「×で閉じるだけ」
             IconButton(
-              onPressed: () => Navigator.pop(context, false),
+              onPressed: () => Navigator.pop(dialogContext, false),
               icon: const Icon(Icons.close),
              // tooltip: '閉じる',
               tooltip: s.close,
             ),
             ElevatedButton(
-              onPressed: () => Navigator.pop(context, true),
+              onPressed: () => Navigator.pop(dialogContext, true),
             //  child: const Text('保存'),
               child: Text(s.save),
             ),
@@ -858,7 +1003,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
       },
     );
 
-    if (saved != true) return;
+    if (saved != true || !_isCurrent) return;
 
     final text = controller.text.trim();
     if (text.isEmpty) return;
@@ -867,9 +1012,13 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
 
 
     try {
-      await CsvLoader.appendFavoriteWord(date: date, text: text);
+      await CsvLoader.appendFavoriteWord(
+        date: date,
+        text: text,
+        directory: widget.scope?.store.directory,
+      );
     } catch (e) {
-      if (!mounted) return;
+      if (!_isCurrent) return;
       ScaffoldMessenger.of(context).showSnackBar(
       //  SnackBar(content: Text('⚠️ 保存に失敗しました: $e')),
         SnackBar(content: Text(s.favoriteSaveFailed('$e'))),
@@ -877,7 +1026,7 @@ class _AIPartnerScreenState extends State<AIPartnerScreen> {
       return;
     }
 
-    if (!mounted) return;
+    if (!_isCurrent) return;
     ScaffoldMessenger.of(context).showSnackBar(
     //  const SnackBar(content: Text('⭐ お気に入りに保存しました')),
       SnackBar(content: Text(s.favoriteSaved)),

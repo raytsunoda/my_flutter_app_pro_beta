@@ -1,3 +1,4 @@
+import '../services/managed_app_data.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:my_flutter_app_pro/widgets/donut_chart.dart';
@@ -6,6 +7,7 @@ import 'package:my_flutter_app_pro/widgets/radar_chart_widget.dart';
 import '../utils/history_data.dart';
 import '../gen_l10n/app_localizations.dart';
 import '../services/ai_comment_service.dart';
+import '../services/ai_history_store.dart';
 import '../ui/app_theme_colors.dart';
 
 
@@ -60,7 +62,7 @@ String _normYmdStr(String s) {
   return '${p[0].padLeft(4, '0')}/${p[1].padLeft(2, '0')}/${p[2].padLeft(2, '0')}';
 }
 
-class OneDayView extends StatefulWidget {
+class OneDayView extends StatelessWidget {
   final List<Map<String, String>> csvData;     // 設定＞保存データの管理 と同じ配列
   final Map<String, String>? selectedRow;      // 読み取り専用経路の初期表示行
   final DateTime? selectedDate;                // 同上
@@ -68,6 +70,8 @@ class OneDayView extends StatefulWidget {
 
   // Non-null only when opened with a read-only snapshot.
   final Map<String, String>? savedAiDailyComments;
+  final ManagedAiHistoryReader? aiHistoryReader;
+  final String? preferredSavedAiText;
 
   const OneDayView({
     super.key,
@@ -76,13 +80,65 @@ class OneDayView extends StatefulWidget {
     this.selectedDate,
     this.initialAiDailyText,
     this.savedAiDailyComments,
+    this.aiHistoryReader,
+    this.preferredSavedAiText,
   });
 
   @override
-  State<OneDayView> createState() => _OneDayViewState();
+  Widget build(BuildContext context) {
+    final resolved = ManagedAppScope.resolve(context, aiHistoryReader, (scope) => scope.reader);
+    if (resolved.blocked ||
+        (resolved.scope != null && (savedAiDailyComments?.isNotEmpty ?? false))) {
+      return ManagedAppScope.unavailable(context);
+    }
+    // The read-only search route can explicitly opt out of any AI access.
+    final skipAi = savedAiDailyComments != null && aiHistoryReader == null;
+    return _OneDayContent(
+      scope: resolved.scope,
+      key: ValueKey((resolved.scope, skipAi)),
+      csvData: csvData,
+      selectedRow: selectedRow,
+      selectedDate: selectedDate,
+      initialAiDailyText: initialAiDailyText,
+      savedAiDailyComments: savedAiDailyComments,
+      aiHistoryReader: skipAi ? null : resolved.value,
+      preferredSavedAiText: preferredSavedAiText,
+    );
+  }
 }
 
-class _OneDayViewState extends State<OneDayView> {
+class _OneDayContent extends StatefulWidget {
+  final List<Map<String, String>> csvData;     // 設定＞保存データの管理 と同じ配列
+  final Map<String, String>? selectedRow;      // 読み取り専用経路の初期表示行
+  final DateTime? selectedDate;                // 同上
+  final String? initialAiDailyText;            // 保存直後に即表示したいAIコメント
+
+  // Non-null only when opened with a read-only snapshot.
+  final Map<String, String>? savedAiDailyComments;
+  final ManagedAiHistoryReader? aiHistoryReader;
+  final String? preferredSavedAiText;
+
+  const _OneDayContent({
+    super.key, required this.scope,
+    required this.csvData,
+    this.selectedRow,
+    this.selectedDate,
+    this.initialAiDailyText,
+    this.savedAiDailyComments,
+    this.aiHistoryReader,
+    this.preferredSavedAiText,
+  });
+
+  final ManagedAppData? scope;
+
+  @override
+  State<_OneDayContent> createState() => _OneDayViewState();
+}
+
+class _OneDayViewState extends State<_OneDayContent> {
+  bool get _isCurrent =>
+      mounted && ManagedAppScope.stillCurrent(context, widget.scope);
+
   late HistoryData _hist;
   late DateTime _selectedDate;
   Map<String, String>? _selectedRow;
@@ -93,6 +149,9 @@ class _OneDayViewState extends State<OneDayView> {
     // === daily AI（保存済みを表示するだけ）===
     bool _aiLoading = false;
     String _aiDailyText = '';
+  int _aiReadRequest = 0;
+  bool _managedAiUnavailable = false;
+  late final DateTime _initialAiDate;
 
 
 
@@ -105,6 +164,13 @@ class _OneDayViewState extends State<OneDayView> {
     final today = DateTime.now();
     final hasToday = widget.csvData.any((r) => _normYmdStr(r['日付'] ?? '') == _normYmd(today));
     _selectedDate = widget.selectedDate ?? (hasToday ? today : (_latestDateInCsv() ?? today));
+
+    _initialAiDate = _selectedDate;
+    if (widget.aiHistoryReader != null) {
+      widget.aiHistoryReader!.changes.addListener(_onAiHistoryChange);
+      _updateSelectedRow(_selectedDate, initialRow: widget.selectedRow);
+      return;
+    }
 
     // Reflection search supplies saved comments without using
     // the existing AI log loader.
@@ -129,6 +195,26 @@ class _OneDayViewState extends State<OneDayView> {
 
   }
 
+
+  @override
+  void didUpdateWidget(_OneDayContent oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.aiHistoryReader, widget.aiHistoryReader)) {
+      oldWidget.aiHistoryReader?.changes.removeListener(_onAiHistoryChange);
+      widget.aiHistoryReader?.changes.addListener(_onAiHistoryChange);
+      _onAiHistoryChange();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.aiHistoryReader?.changes.removeListener(_onAiHistoryChange);
+    super.dispose();
+  }
+
+  void _onAiHistoryChange() {
+    if (_isCurrent) _loadDailyAiFor(_selectedDate);
+  }
 
   DateTime? _latestDateInCsv() {
     final dates = widget.csvData
@@ -168,6 +254,30 @@ class _OneDayViewState extends State<OneDayView> {
   }
 
   Future<void> _loadDailyAiFor(DateTime date) async {
+    if (!_isCurrent) return;
+    final request = ++_aiReadRequest;
+    final reader = widget.aiHistoryReader;
+    if (reader != null) {
+      setState(() {
+        _aiDailyText = '';
+        _aiLoading = true;
+      });
+      if (reader.updating) return;
+      final view = await reader.read();
+      if (!_isCurrent || request != _aiReadRequest ||
+          !identical(reader, widget.aiHistoryReader) || !reader.isCurrent(view)) return;
+      final text = view.savedComment(
+        _normYmd(date), 'daily',
+        preferredText: DateUtils.isSameDay(date, _initialAiDate)
+            ? widget.preferredSavedAiText : null,
+      );
+      setState(() {
+        _managedAiUnavailable = !view.available;
+        _aiDailyText = text ?? '';
+        _aiLoading = false;
+      });
+      return;
+    }
     final snapshot = widget.savedAiDailyComments;
     if (snapshot != null) {
       setState(() {
@@ -191,13 +301,13 @@ class _OneDayViewState extends State<OneDayView> {
       );
       final text = (saved ?? '').trim();
 
-      if (!mounted) return;
+      if (!_isCurrent || request != _aiReadRequest) return;
       setState(() {
         _aiDailyText = text;
         _aiLoading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!_isCurrent || request != _aiReadRequest) return;
       setState(() {
         _aiDailyText = '';
         _aiLoading = false;
@@ -266,7 +376,7 @@ class _OneDayViewState extends State<OneDayView> {
       firstDate: firstDate,
       lastDate: lastDate,
     );
-    if (picked == null) return;
+    if (!_isCurrent || picked == null) return;
     if (widget.savedAiDailyComments != null &&
         widget.selectedRow != null &&
         DateUtils.isSameDay(picked, _selectedDate)) {
@@ -452,7 +562,9 @@ class _OneDayViewState extends State<OneDayView> {
                   : Text(
                 _aiDailyText.isNotEmpty
                     ? _aiDailyText
-                    : AppLocalizations.of(context)!.aiCommentMissing,
+                    : _managedAiUnavailable
+                        ? t.aiCommentError
+                        : AppLocalizations.of(context)!.aiCommentMissing,
                 style: const TextStyle(
                   fontSize: 15,
                   height: 1.6,

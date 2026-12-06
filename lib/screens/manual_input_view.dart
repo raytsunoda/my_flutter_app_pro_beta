@@ -1,8 +1,10 @@
-import 'dart:io';
+import '../services/managed_app_data.dart';
+import '../services/ai_history_store.dart';
+import '../services/ai_history_generation_service.dart';
+import '../utils/csv_loader.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:csv/csv.dart';
 import '../screens/one_day_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -64,7 +66,7 @@ class _ManualInputViewState extends State<ManualInputView> {
   }
 
   Future<void> _saveDraft() async {
-    final prefs = await SharedPreferences.getInstance();
+    final managed = ManagedAppScope.of(context);
 
     final draft = <String, dynamic>{
       'stretchDuration': stretchDuration,
@@ -83,12 +85,19 @@ class _ManualInputViewState extends State<ManualInputView> {
       'memo': memoController.text,
     };
 
-    await prefs.setString(_draftKey, jsonEncode(draft));
+    final encoded = jsonEncode(draft);
+    if (managed != null) {
+      managed.drafts[_draftKey] = encoded;
+    } else {
+      await (await SharedPreferences.getInstance()).setString(_draftKey, encoded);
+    }
   }
 
   Future<void> _loadDraft() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_draftKey);
+    final managed = ManagedAppScope.of(context);
+    final raw = managed != null
+        ? managed.drafts[_draftKey]
+        : (await SharedPreferences.getInstance()).getString(_draftKey);
 
     if (raw == null || raw.isEmpty) return;
 
@@ -124,8 +133,12 @@ class _ManualInputViewState extends State<ManualInputView> {
   }
 
   Future<void> _clearDraft() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_draftKey);
+    final managed = ManagedAppScope.of(context);
+    if (managed != null) {
+      managed.drafts.remove(_draftKey);
+    } else {
+      await (await SharedPreferences.getInstance()).remove(_draftKey);
+    }
   }
 
   void _resetDraftFields() {
@@ -153,11 +166,6 @@ class _ManualInputViewState extends State<ManualInputView> {
 
 
 
-  Future<File> get _localFile async {
-    final dir = await getApplicationDocumentsDirectory();
-    return File('${dir.path}/HappinessLevelDB1_v2.csv');
-  }
-
   Future<void> saveEntry() async {
     if (_isSaving) return;
 
@@ -180,13 +188,16 @@ class _ManualInputViewState extends State<ManualInputView> {
     try {
 
     final t = AppLocalizations.of(context)!; // ✅ 追加：saveEntry内でも使えるように
-    final file = await _localFile;
+    final managed = ManagedAppScope.of(context);
+    final version = await managed?.daily.readDailyVersion();
+    if (!mounted) return;
+    final file = managed == null ? await CsvLoader.getCsvFile() : null;
     List<List<dynamic>> csvData = [];
 
     // ──────────────────────────────
     // ① ファイルが無ければ初期化（ヘッダー付き）
     // ──────────────────────────────
-    if (!await file.exists()) {
+    if (file != null && !await file.exists()) {
       csvData.add([
         '日付',
         '幸せ感レベル',
@@ -214,8 +225,13 @@ class _ManualInputViewState extends State<ManualInputView> {
     // ──────────────────────────────
     // ② 読み込み & 列数補正
     // ──────────────────────────────
-    final content = await file.readAsString();
-    csvData = const CsvToListConverter(eol: '\n').convert(content);
+    if (file == null) {
+      if (version == null) throw const FormatException('Daily records unavailable');
+      csvData = List<List<dynamic>>.of(ManagedAppData.decodeDaily(version.bytes));
+    } else {
+      final content = await file.readAsString();
+      csvData = const CsvToListConverter(eol: '\n').convert(content);
+    }
     const expectedLen = 18; // ← 感謝3つ + メモで1列増える
 
     // ヘッダー補正
@@ -261,7 +277,9 @@ class _ManualInputViewState extends State<ManualInputView> {
     // ──────────────────────────────
     final formattedDate = DateFormat('yyyy/MM/dd').format(selectedDate);
     final existingIndex = csvData.indexWhere(
-      (row) => row.isNotEmpty && row[0].toString().trim() == formattedDate,
+      (row) => row.isNotEmpty && (managed == null
+          ? row[0].toString().trim()
+          : normalizeAiHistoryKey(row[0].toString(), 'daily')?.date) == formattedDate,
     );
     if (existingIndex != -1) {
       final overwrite = await showDialog<bool>(
@@ -293,11 +311,11 @@ class _ManualInputViewState extends State<ManualInputView> {
     // ──────────────────────────────
     // ④ 計算ロジック（修正版）
     // ──────────────────────────────
-    final prefs = await SharedPreferences.getInstance();
-    final wStretch = prefs.getDouble('weightStretch') ?? 0.1;
-    final wWalking = prefs.getDouble('weightWalking') ?? 0.3;
-    final wSleep = prefs.getDouble('weightSleep') ?? 0.3;
-    final wAppreciation = prefs.getDouble('weightAppreciation') ?? 0.3;
+    final prefs = managed == null ? await SharedPreferences.getInstance() : null;
+    final wStretch = prefs?.getDouble('weightStretch') ?? 0.1;
+    final wWalking = prefs?.getDouble('weightWalking') ?? 0.3;
+    final wSleep = prefs?.getDouble('weightSleep') ?? 0.3;
+    final wAppreciation = prefs?.getDouble('weightAppreciation') ?? 0.3;
 
     final sleepMinutesTotal = sleepHours * 60 + sleepMinutes;
     final sleepHoursTotal = sleepMinutesTotal / 60.0;
@@ -392,12 +410,23 @@ class _ManualInputViewState extends State<ManualInputView> {
     csvData.add(newRow);
     final csvContent =
     const ListToCsvConverter(eol: '\n').convert(csvData);
-    await file.writeAsString(csvContent);
+    if (file == null) {
+      final outcome = await managed!.daily.saveDaily(
+        (current) => ManagedAppData.encodeDaily(csvData, preserving: current),
+        expected: version,
+      );
+      if (!outcome.committed) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t.reflectionSearchLoadFailedBody)));
+        return;
+      }
+    } else {
+      await file.writeAsString(csvContent);
+    }
 
 // 正式保存に成功したので、この日の下書きを削除
       await _clearDraft();
 
-      debugPrint('[DEBUG] CSVファイル保存完了: ${file.path}');
+      if (!mounted) return;
 
     String initialAiDailyText = '';
 
@@ -406,6 +435,15 @@ class _ManualInputViewState extends State<ManualInputView> {
 
       debugPrint('[AI save] formattedDate=$formattedDate');
 
+      if (managed != null) {
+        final result = await managed.withGeneration((service) => service.afterDailyEntrySaved(savedDate));
+        if (mounted && result?.status == AiHistoryGenerationStatus.committedPendingCleanup) {
+          final ja = Localizations.localeOf(context).languageCode == 'ja';
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ja
+              ? 'AIコメントは保存済みです。履歴の後処理が残っています。'
+              : 'The AI comment was saved. History cleanup is pending.')));
+        }
+      } else {
       // 保存直後も、AIパートナー画面と同じ高品質ルートを使う
       final rec = await AiCommentService.ensureDailySaved(savedDate);
 
@@ -423,11 +461,13 @@ class _ManualInputViewState extends State<ManualInputView> {
       }
 
       debugPrint('[AI save] initialAiDailyText=$initialAiDailyText');
+      }
     } catch (e, st) {
       debugPrint('[AI save] ERROR=$e');
       debugPrint('[AI save] STACK=$st');
     }
 
+    if (!mounted) return;
     final updatedCsv = csvData;
 
     // ▼▼▼ ここから差し替え：OneDayView に渡す Map を “渡す一覧から日付で引き直す” ▼▼▼
@@ -470,6 +510,7 @@ class _ManualInputViewState extends State<ManualInputView> {
               selectedRow: selected,
               selectedDate: selectedDate,
               initialAiDailyText: initialAiDailyText,
+              aiHistoryReader: managed?.reader,
             ),
       ),
     );

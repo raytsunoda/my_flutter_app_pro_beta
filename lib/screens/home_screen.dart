@@ -1,3 +1,4 @@
+import '../services/managed_app_data.dart';
 // lib/screens/home_screen.dart
 import 'package:flutter/material.dart';
 import 'navigation_screen.dart';
@@ -44,6 +45,12 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    final managed = ManagedAppScope.of(context);
+    if (managed != null) {
+      _isPro = managed.isPro();
+      _showProBanner = false;
+      return;
+    }
     _loadVersion();
 
     debugPrint('[home] ENABLED=${PurchaseConfig.ENABLED}');
@@ -197,8 +204,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
 
         actions: [
-          const ThemeToggleButton(),
-          if (PurchaseConfig.ENABLED)
+          if (ManagedAppScope.of(context) == null) const ThemeToggleButton(),
+          if (ManagedAppScope.of(context) == null && PurchaseConfig.ENABLED)
             IconButton(
             //  tooltip: 'アプリ内課金の管理',
               tooltip: t.homeIapManageTooltip,
@@ -255,12 +262,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
               const SizedBox(height: 12),
 
-              ValueListenableBuilder<bool>(
+              if (ManagedAppScope.of(context) == null) ValueListenableBuilder<bool>(
                 valueListenable: PurchaseService.I.hasPro,
                 builder: (context, hasPro, _) {
                   if (hasPro) return const SizedBox.shrink();
                   return ElevatedButton(
-                    onPressed: () async {
+                    onPressed: ManagedAppScope.of(context) != null ? null : () async {
                       await openPaywall(context, mode: PaywallMode.enable);
                     },
                     child: Text(t.homeEnableProButton),
@@ -284,7 +291,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
 
       // テストを楽にするため、DEV_FORCE_PRO でもカードを出す
-      bottomNavigationBar: (PurchaseConfig.ENABLED || PurchaseConfig.DEV_FORCE_PRO)
+      bottomNavigationBar: ManagedAppScope.of(context) == null && (PurchaseConfig.ENABLED || PurchaseConfig.DEV_FORCE_PRO)
           ? ValueListenableBuilder<bool>(
         valueListenable: PurchaseService.I.hasPro,
         builder: (context, hasPro, _) {

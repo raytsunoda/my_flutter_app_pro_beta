@@ -1,3 +1,4 @@
+import '../services/managed_app_data.dart';
 import 'dart:math';
 import 'package:unorm_dart/unorm_dart.dart' as unorm;
 import 'package:flutter/material.dart';
@@ -44,11 +45,14 @@ class _TipsScreenState extends State<TipsScreen> {
 
 
   Future<void> _loadCsv() async {
+    final managed = ManagedAppScope.of(context);
     final data = await CsvLoader.loadCsvAsMapList('daily_insights.csv');
     if (data.isEmpty) return;
 
-    final radar = await CsvLoader.loadTodayRadarScores();
-    final csvMatrix = await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv');
+    final csvMatrix = managed == null
+        ? await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv')
+        : await managed.loadDaily();
+    final radar = CsvLoader.radarScoresFromLatestRow(csvMatrix);
 
     final isRestart = _isRestartUser(csvMatrix);
     final isLowSleep = _isLowSleep(radar);

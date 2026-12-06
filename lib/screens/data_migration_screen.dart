@@ -1,3 +1,4 @@
+import '../services/managed_app_data.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
@@ -31,6 +32,20 @@ class _DataMigrationScreenState extends State<DataMigrationScreen> {
               icon: const Icon(Icons.file_upload),
               label: const Text('CSVを選択して取り込み'),
               onPressed: () async {
+                final managed = ManagedAppScope.of(context);
+                if (managed != null) {
+                  final bytes = await managed.pickCsv();
+                  if (bytes == null || !mounted) return;
+                  try {
+                    final overwrite = await _chooseOverwrite();
+                    if (!mounted || overwrite == null) return;
+                    final report = await managed.importLegacyDaily(bytes, overwrite: overwrite);
+                    if (mounted) setState(() => _status = report.toString());
+                  } on Exception {
+                    if (mounted) setState(() => _status = 'CSVを取り込めませんでした');
+                  }
+                  return;
+                }
                 // 1) ファイル選択
                 final picked = await FilePicker.platform.pickFiles(
                   type: FileType.custom,
@@ -48,25 +63,7 @@ class _DataMigrationScreenState extends State<DataMigrationScreen> {
                   return;
                 }
 
-                // 2) 上書き or スキップ
-                final overwrite = await showDialog<bool>(
-                  context: context,
-                  builder: (_) => AlertDialog(
-                    title: const Text('上書きモードで取り込みますか？'),
-                    content: const Text('同じ日付が既にある場合の挙動を選べます。'),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context, false),
-                        child: const Text('スキップ'),
-                      ),
-                      FilledButton(
-                        onPressed: () => Navigator.pop(context, true),
-                        child: const Text('上書き'),
-                      ),
-                    ],
-                  ),
-                ) ??
-                    false;
+                final overwrite = await _chooseOverwrite() ?? false;
 
                 setState(() => _status = '取り込み中…');
 
@@ -104,6 +101,18 @@ class _DataMigrationScreenState extends State<DataMigrationScreen> {
       ),
     );
   }
+
+  Future<bool?> _chooseOverwrite() => showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('上書きモードで取り込みますか？'),
+      content: const Text('同じ日付が既にある場合の挙動を選べます。'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('スキップ')),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('上書き')),
+      ],
+    ),
+  );
 
   /// FilePicker の結果を必ずローカルの一時ファイルにするヘルパ
   Future<File?> _materializePickedFile(PlatformFile pf) async {

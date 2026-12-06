@@ -1,32 +1,17 @@
-import 'dart:io';
+import '../services/legacy_data_boundary.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// CSVファイルの全内容をデバッグログに出力
-Future<void> printAllCsvData() async {
-  try {
-    final directory = await getApplicationDocumentsDirectory();
-    final file = File('${directory.path}/data.csv');
-
-    if (await file.exists()) {
-      print('[DEBUG] CSV読み込み成功。行数: ${(await file.readAsLines()).length}');
-    } else {
-      print('[DEBUG] CSVファイルが存在しません: ${file.path}');
-    }
-
-
-    final content = await file.readAsString();
-    debugPrint('[DEBUG] CSV全件内容:\n$content');
-  } catch (e) {
-    debugPrint('[ERROR] CSV読み込みエラー: $e');
-  }
-}
+/// Disabled until CSV diagnostics can avoid logging personal records.
+Future<void> printAllCsvData() async {}
 
 /// 指定された日付（yyyy/MM/dd形式）のCSV行を削除
 Future<void> deleteCsvEntryByDate(String targetDate) async {
   try {
     final dir = await getApplicationDocumentsDirectory();
-    final file = File('${dir.path}/HappinessLevelDB1_v2.csv');
+    final file = await LegacyDataBoundary.checkedFile(
+      dir, 'HappinessLevelDB1_v2.csv', writes: true,
+    );
 
     if (!await file.exists()) {
       debugPrint('[DEBUG] CSVファイルが存在しません。');

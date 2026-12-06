@@ -1,3 +1,4 @@
+import 'managed_app_data.dart';
 // lib/services/notification_service.dart
 import 'dart:developer' as dev;
 import 'package:flutter/foundation.dart';
@@ -34,6 +35,13 @@ String _tx({required String ja, required String en}) => _txByCode(
 
 
 class NotificationService {
+  static Route<void> buildAiHistoryRoute(int initialTab) => MaterialPageRoute<void>(
+    builder: (context) => AiCommentHistoryScreen(
+      initialTab: initialTab,
+      aiHistoryReader: ManagedAppScope.of(context)?.reader,
+    ),
+  );
+
   NotificationService._();
   static final NotificationService instance = NotificationService._();
 
@@ -314,9 +322,7 @@ class NotificationService {
             }
 
             currentNav.push(
-              MaterialPageRoute(
-                builder: (_) => AiCommentHistoryScreen(initialTab: initialIndex),
-              ),
+              buildAiHistoryRoute(initialIndex),
             );
           });
           WidgetsBinding.instance.ensureVisualUpdate();
@@ -366,9 +372,7 @@ class NotificationService {
         }
 
         currentNav.push(
-          MaterialPageRoute(
-            builder: (_) => AiCommentHistoryScreen(initialTab: initialIndex),
-          ),
+          buildAiHistoryRoute(initialIndex),
         );
       });
       WidgetsBinding.instance.ensureVisualUpdate();

@@ -1,4 +1,6 @@
 {
+  "aiCommentRegenerate": "AIコメントの再生成",
+  "aiCommentRegenerationPaused": "保存済みのAIコメントを保護するため、再生成を一時停止しています。",
   "@@locale": "ja",
 
 "aiCommentError": "コメントの取得中にエラーが発生しました。\n時間をおいてもう一度お試しください。",
@@ -468,5 +470,8 @@
         "type": "int"
       }
     }
-  }
+  },
+  "favoriteWordsReadUnavailable": "お気に入りを安全に読み取れませんでした。",
+  "favoriteWordsChangesUnavailable": "現在、お気に入りは閲覧できますが、変更できません。",
+  "managedDependencyUnavailable": "この構成では必要なデータにアクセスできません。"
 }

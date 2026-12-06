@@ -1,3 +1,4 @@
+import '../services/managed_app_data.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
@@ -107,8 +108,12 @@ class _QuotesScreenState extends State<QuotesScreen> {
         return Map<String, String>.fromIterables(headers, padded);
       }).toList();
 
-      final radar = await CsvLoader.loadTodayRadarScores();
-      final csvMatrix = await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv');
+      if (!mounted) return;
+      final managed = ManagedAppScope.of(context);
+      final csvMatrix = managed == null
+          ? await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv')
+          : await managed.loadDaily();
+      final radar = CsvLoader.radarScoresFromLatestRow(csvMatrix);
 
       final isRestart = _isRestartUser(csvMatrix);
       final isLowSleep = _isLowSleep(radar);

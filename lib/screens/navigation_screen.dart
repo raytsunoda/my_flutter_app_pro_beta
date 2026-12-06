@@ -1,3 +1,5 @@
+import '../services/reflection_repository.dart';
+import '../services/managed_app_data.dart';
 import 'package:flutter/material.dart';
 import 'package:my_flutter_app_pro/screens/manual_input_view.dart';
 import 'package:my_flutter_app_pro/screens/one_day_view.dart';
@@ -8,10 +10,6 @@ import 'package:my_flutter_app_pro/screens/quotes_screen.dart';
 import 'package:my_flutter_app_pro/utils/csv_loader.dart';
 
 import 'package:my_flutter_app_pro/screens/ai_partner_screen.dart';
-import 'dart:convert';
-import 'dart:io';
-import 'package:csv/csv.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:my_flutter_app_pro/services/purchase_service.dart';
 import 'package:my_flutter_app_pro/widgets/paywall_sheet.dart';
 import 'package:my_flutter_app_pro/widgets/paywall_sheet.dart'
@@ -120,7 +118,10 @@ class _NavigationScreenState extends State<NavigationScreen> {
 
   void _goToManualInputView(BuildContext context) async {
     debugPrint('🔔 _goToManualInputView tapped');
-    final csvData = await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv');
+    final managed = ManagedAppScope.of(context);
+    final csvData = managed == null
+        ? await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv')
+        : await managed.loadDaily();
 
     debugPrint('✅ loadLatestCsvData rows=${csvData.length}');
 
@@ -161,7 +162,10 @@ class _NavigationScreenState extends State<NavigationScreen> {
 
   void _goToOneDayView(BuildContext context) async {
     debugPrint('🔔 _goToOneDayView tapped');
-    final csvData = await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv');
+    final managed = ManagedAppScope.of(context);
+    final csvData = managed == null
+        ? await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv')
+        : await managed.loadDaily();
 
 
     if (csvData.length <= 1) {
@@ -175,7 +179,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
       Navigator.push(
         context,
         MaterialPageRoute(
-          builder: (context) => OneDayView(
+          builder: (context) => OneDayView(aiHistoryReader: managed?.reader,
             csvData: [selectedRow],
             selectedRow: selectedRow,
             selectedDate: DateTime.now(),
@@ -203,6 +207,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
       context,
       MaterialPageRoute(
         builder: (context) => OneDayView(
+          aiHistoryReader: managed?.reader,
           csvData: rows,
           selectedRow: selectedRow,
           selectedDate: selectedDate,
@@ -215,7 +220,10 @@ class _NavigationScreenState extends State<NavigationScreen> {
   // 3. 週・月・年グラフ
   //------------------------------------------------------------------
   void _goToPeriodSelectionView(BuildContext context) async {
-    final csvData = await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv');
+    final managed = ManagedAppScope.of(context);
+    final csvData = managed == null
+        ? await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv')
+        : await managed.loadDaily();
 
     Navigator.push(
       context,
@@ -305,7 +313,10 @@ class _NavigationScreenState extends State<NavigationScreen> {
               onPressed: () => Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => const ReflectionSearchScreen(),
+                  builder: (routeContext) => ReflectionSearchScreen(
+                    repository: ManagedAppScope.of(routeContext)?.reflection ??
+                        const ReflectionRepository(),
+                  ),
                 ),
               ),
               color: const Color(0xFF79649C),
@@ -365,31 +376,20 @@ class _NavigationScreenState extends State<NavigationScreen> {
                 // //final devForcePro = PurchaseConfig.DEV_FORCE_PRO;
                 // final allowAiBefore = PurchaseService.I.isProEffective;
 
-                // ✅ isProEffective に統一（await排除）
-                final allowAiBefore = PurchaseService.I.isProEffective;
-
-                debugPrint(
-                     '[nav] AI button: allow(before)=$allowAiBefore '
-                    //     'hasProVN=${PurchaseService.I.hasPro.value} isProEffective=${PurchaseService.I.isProEffective}',
-                         'hasProVN=${PurchaseService.I.hasPro.value} isProEffective=${PurchaseService.I.isProEffective}',
-                );
-
-                    if (!allowAiBefore) {
-                      await openPaywall(context, mode: PaywallMode.enable);
-                      final allowAiAfter = PurchaseService.I.isProEffective;
-
-                  debugPrint(
-                     '[nav] AI button: allow(after)=$allowAiAfter '
-                     //    'hasProVN=${PurchaseService.I.hasPro.value} isProEffective=${PurchaseService.I.isProEffective}',
-                         'hasProVN=${PurchaseService.I.hasPro.value} isProEffective=${PurchaseService.I.isProEffective}',
-                  );
-                      if (!allowAiAfter) return;
+                final managed = ManagedAppScope.of(context);
+                if (managed != null) {
+                  if (!managed.isPro()) return;
+                } else if (!PurchaseService.I.isProEffective) {
+                  await openPaywall(context, mode: PaywallMode.enable);
+                  if (!PurchaseService.I.isProEffective) return;
                 }
 
                 if (!context.mounted) return;
                 Navigator.push(
                   context,
-                  MaterialPageRoute(builder: (_) => const AIPartnerScreen()),
+                  MaterialPageRoute(builder: (routeContext) => AIPartnerScreen(
+                    aiHistoryReader: ManagedAppScope.of(routeContext)?.reader,
+                  )),
                 );
               },
 
@@ -492,28 +492,3 @@ class _NavigationScreenState extends State<NavigationScreen> {
 
 
 }
-// ===== CSV ローダ（BOM対応・UTF8）========================================
-
-Future<List<List<dynamic>>> _loadCsvRows() async {
-  final dir = await getApplicationDocumentsDirectory();
-  final f = File('${dir.path}/HappinessLevelDB1_v2.csv');
-  if (!await f.exists()) return const [];
-
-  final raw = await f.readAsBytes();
-  // BOM除去してデコード
-  const bom = [0xEF, 0xBB, 0xBF];
-  List<int> body = raw;
-  if (raw.length >= 3 && raw[0] == bom[0] && raw[1] == bom[1] && raw[2] == bom[2]) {
-    body = raw.sublist(3);
-  }
-  final text = utf8.decode(body);
-
-  final rows = const CsvToListConverter(eol: '\n').convert(text);
-  // 1行も無ければ空を返す
-  if (rows.isEmpty) return const [];
-
-  // 先頭行はヘッダ想定、以降データ
-  return rows;
-}
-
-

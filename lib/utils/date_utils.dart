@@ -22,9 +22,9 @@ String fmtYMD(DateTime d) =>
     "${d.year.toString().padLeft(4,'0')}/${d.month.toString().padLeft(2,'0')}/${d.day.toString().padLeft(2,'0')}";
 
 /// HappinessデータCSV（Documents側）に実在する「日付」セット
-Future<Set<DateTime>> loadExistingDataDates() async {
+Future<Set<DateTime>> loadExistingDataDates({bool readOnly = false}) async {
   // ❶ 無ければ assets→Documents に自動コピーされる安全版
-  final rows = await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv');
+  final rows = await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv', readOnly: readOnly);
 
 
   final set = <DateTime>{};

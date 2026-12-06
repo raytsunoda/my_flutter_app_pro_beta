@@ -6,18 +6,23 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/reflection_record.dart';
 import '../utils/csv_loader.dart';
+import 'ai_history_store.dart';
+import 'data_file_boundary.dart';
+import 'legacy_data_boundary.dart';
 
 class ReflectionLoadResult {
   final List<ReflectionRecord> records;
   final List<String> failedSources;
   final List<Map<String, String>> csvData;
   final Map<String, String> savedAiDailyComments;
+  final ManagedAiHistoryView? managedAiView;
 
   const ReflectionLoadResult({
     required this.records,
     required this.failedSources,
     this.csvData = const [],
     this.savedAiDailyComments = const {},
+    this.managedAiView,
   });
 }
 
@@ -25,7 +30,20 @@ class ReflectionRepository {
   final Directory? documentsDirectory;
   final bool includeAi;
 
-  const ReflectionRepository({this.documentsDirectory, this.includeAi = true});
+  const ReflectionRepository({
+    this.documentsDirectory,
+    this.includeAi = true,
+    ManagedAiHistoryReader? aiHistoryReader,
+  }) : _aiHistoryReader = aiHistoryReader;
+
+  final ManagedAiHistoryReader? _aiHistoryReader;
+  ManagedAiHistoryReader? get aiHistoryReader =>
+      includeAi ? _aiHistoryReader : null;
+
+  bool canBindTo(Directory area, ManagedAiHistoryReader reader) =>
+      runtimeType == ReflectionRepository &&
+      (documentsDirectory == null || documentsDirectory!.path == area.path) &&
+      (_aiHistoryReader == null || identical(_aiHistoryReader, reader));
 
   static const dailyFile = 'HappinessLevelDB1_v2.csv';
   static const aiFile = 'ai_comment_log.csv';
@@ -35,6 +53,7 @@ class ReflectionRepository {
   Future<ReflectionLoadResult> load() async {
     final dir = documentsDirectory ?? await getApplicationDocumentsDirectory();
 
+    final boundary = DataFileBoundary(dir);
     final records = <ReflectionRecord>[];
     final failedSources = <String>[];
     final csvData = <Map<String, String>>[];
@@ -45,7 +64,7 @@ class ReflectionRepository {
       List<ReflectionRecord> Function(String) parser,
     ) async {
       try {
-        final file = File('${dir.path}/$filename');
+        final file = boundary.file(filename);
 
         if (!await file.exists()) {
           return;
@@ -60,29 +79,38 @@ class ReflectionRepository {
 
     await readSource(dailyFile, (content) => _parseDaily(content, csvData));
 
-    if (includeAi) {
-      await readSource(aiFile, (content) {
-        final aiRecords = parseAi(content);
-        for (final record in aiRecords) {
-          if (record.source == ReflectionSource.aiDaily) {
-            // Match the regular graph's first saved comment for each date.
-            savedAiDailyComments.putIfAbsent(
-              _ymd.format(record.date),
-              () => record.text,
-            );
-          }
-        }
-        return aiRecords;
-      });
+    final reader = aiHistoryReader;
+    if (includeAi && reader == null) {
+      if (await LegacyDataBoundary.managed(dir)) {
+        failedSources.add(aiFile);
+      } else {
+        await readSource(aiFile, parseAi);
+      }
     }
-
     await readSource(favoriteFile, parseFavorites);
+    final managedView = await reader?.read();
+    if (managedView != null) {
+      if (managedView.available && reader!.isCurrent(managedView)) {
+        records.addAll(managedAiRecords(managedView));
+      } else {
+        failedSources.add(aiFile);
+      }
+    }
+    for (final record in records.where(
+      (row) => row.source == ReflectionSource.aiDaily,
+    )) {
+      savedAiDailyComments.putIfAbsent(
+        _ymd.format(record.date),
+        () => record.text,
+      );
+    }
 
     return ReflectionLoadResult(
       records: List.unmodifiable(records),
       failedSources: List.unmodifiable(failedSources),
       csvData: List.unmodifiable(csvData),
       savedAiDailyComments: Map.unmodifiable(savedAiDailyComments),
+      managedAiView: managedView,
     );
   }
 
@@ -265,6 +293,9 @@ class ReflectionRepository {
     return records;
   }
 
+  static List<ReflectionRecord> managedAiRecords(ManagedAiHistoryView view) =>
+      _aiRecords(view.rows);
+
   static List<ReflectionRecord> parseAi(String content) {
     final rows = _parseCsv(content);
 
@@ -279,18 +310,29 @@ class ReflectionRepository {
     final textIndex = _requiredIndex(header, ['comment']);
     final scoreIndex = _index(header, ['score']);
 
-    final records = <ReflectionRecord>[];
+    return _aiRecords([
+      for (final row in rows.skip(1))
+        {
+          'date': _cell(row, dateIndex),
+          'type': _cell(row, typeIndex),
+          'comment': _cell(row, textIndex),
+          'score': _cell(row, scoreIndex),
+        },
+    ]);
+  }
 
-    for (var i = 1; i < rows.length; i++) {
+  static List<ReflectionRecord> _aiRecords(List<Map<String, String>> rows) {
+    final records = <ReflectionRecord>[];
+    for (var i = 0; i < rows.length; i++) {
       final row = rows[i];
-      final date = _parseDate(_cell(row, dateIndex));
-      final text = _cell(row, textIndex);
+      final date = _parseDate(row['date'] ?? '');
+      final text = row['comment'] ?? '';
 
       if (date == null || text.trim().isEmpty) {
         continue;
       }
 
-      final type = _cell(row, typeIndex).trim().toLowerCase();
+      final type = (row['type'] ?? '').trim().toLowerCase();
 
       final source = switch (type) {
         'daily' => ReflectionSource.aiDaily,
@@ -305,13 +347,13 @@ class ReflectionRepository {
 
       records.add(
         ReflectionRecord(
-          id: 'ai:$i:$type',
+          id: 'ai:${i + 1}:$type',
           date: date,
           source: source,
           text: text,
           happinessScore:
               source == ReflectionSource.aiDaily
-                  ? double.tryParse(_cell(row, scoreIndex).trim())
+                  ? double.tryParse((row['score'] ?? '').trim())
                   : null,
         ),
       );

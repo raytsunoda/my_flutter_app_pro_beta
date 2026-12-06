@@ -1,3 +1,4 @@
+import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,8 @@ import '../lib/services/reflection_repository.dart';
 import '../lib/utils/csv_loader.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  SharedPreferences.setMockInitialValues({});
   const dailyCsv =
       '日付,幸せ感レベル,感謝1,感謝2,感謝3,memo\n'
       '2026/11/28,85,友人に感謝,健康に感謝,,楽しい一日\n';

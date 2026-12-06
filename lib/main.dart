@@ -16,6 +16,7 @@ import 'package:my_flutter_app_pro/config/purchase_config.dart';
 
 import 'services/purchase_service.dart';
 import 'services/ai_comment_service.dart';
+import 'services/managed_app_data.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'gen_l10n/app_localizations.dart';
@@ -35,8 +36,12 @@ Future<void> main() async {
   final p = await PackageInfo.fromPlatform();
   debugPrint('[iap] BUNDLE=${p.packageName}');
   // 既存の初期化（プロジェクトの内容に合わせてそのまま残す）
-  await CsvLoader().ensureCsvSeeded('HappinessLevelDB1_v2.csv');
-  await CsvLoader.getAiCommentLogFile();
+  try {
+    await CsvLoader().ensureCsvSeeded('HappinessLevelDB1_v2.csv');
+    await CsvLoader.getAiCommentLogFile();
+  } on Exception {
+    // An existing managed area must not be reopened using the old writer.
+  }
   // .env は存在しない環境もあるので任意読み込み（無ければ無視）
   try {
     await dotenv.load(fileName: ".env");
@@ -123,7 +128,8 @@ Future<void> main() async {
 
 
 class MyApp extends StatefulWidget {
-  const MyApp({super.key, required this.navigatorKey});
+  const MyApp({super.key, required this.navigatorKey, this.managedData});
+  final ManagedAppData? managedData;
   final GlobalKey<NavigatorState> navigatorKey;
 
   @override
@@ -140,6 +146,16 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (_didPostFrameInit) return;
       _didPostFrameInit = true;
+
+      final managed = widget.managedData;
+      if (managed != null) {
+        await managed.start();
+        if (!mounted) return;
+        await managed.withGeneration((service) =>
+          service.ensurePreviousMonth(managed.now()),
+        );
+        return;
+      }
 
       print('[boot] MyApp postFrame init start');
 
@@ -212,7 +228,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     print('[boot] lifecycle state=$state');
 
-    if (state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.resumed && widget.managedData == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         print('[boot] resumed -> consume fallback');
 
@@ -244,7 +260,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
+    final app = ListenableBuilder(
       listenable: AppThemeController.instance,
       builder: (context, child) => MaterialApp(
       navigatorKey: widget.navigatorKey,
@@ -292,7 +308,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       routes: {
         '/': (_) => const HomeScreen(csvData: []),
         '/nav': (_) => const NavigationScreen(csvData: []),
-        '/history': (_) => const AiCommentHistoryScreen(),
+        '/history': (_) => AiCommentHistoryScreen(aiHistoryReader: widget.managedData?.reader),
         '/data-migration': (_) => const DataMigrationScreen(),
 
     // Debug screen
@@ -302,6 +318,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       initialRoute: '/',
       ),
     );
+    final managed = widget.managedData;
+    return managed == null ? app : ManagedAppScope(data: managed, child: app);
   }
 
 

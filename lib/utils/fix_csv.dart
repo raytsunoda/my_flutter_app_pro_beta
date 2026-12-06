@@ -1,11 +1,11 @@
-import 'dart:io';
+import '../services/legacy_data_boundary.dart';
 import 'package:path_provider/path_provider.dart';
 
 Future<void> fixCsvFile(String filename, int expectedColumnCount) async {
   try {
     final dir = await getApplicationDocumentsDirectory();
     final path = '${dir.path}/$filename';
-    final file = File(path);
+    final file = await LegacyDataBoundary.checkedFile(dir, filename, writes: true);
 
     if (!await file.exists()) {
       print('ファイルが見つかりません: $path');

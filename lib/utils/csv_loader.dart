@@ -8,6 +8,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:intl/intl.dart';
 import 'package:my_flutter_app_pro/utils/date_utils.dart';
 import 'package:path/path.dart' as p;
+import '../services/ai_history_store.dart';
+import '../services/legacy_data_boundary.dart';
+import '../services/data_file_boundary.dart';
 
 
 //import '../models/record_entry.dart';
@@ -36,15 +39,16 @@ String _preferNonEmpty(String current, String incoming) {
 
 class CsvLoader {
   static Future<File> getCsvFile() async {
+    await LegacyDataBoundary.requireLegacy();
     final dir = await getApplicationDocumentsDirectory();
-    return File('${dir.path}/HappinessLevelDB1_v2.csv');
+    return DataFileBoundary(dir).file('HappinessLevelDB1_v2.csv');
   }
 
   static bool _isWritingAiCommentLog = false;
 
 
-  static Future<List<List<String>>> loadCsvDataBetween(DateTime start, DateTime end) async {
-    final rows = await loadCsvRows();
+  static Future<List<List<String>>> loadCsvDataBetween(DateTime start, DateTime end, {bool readOnly = false}) async {
+    final rows = await loadCsvRows(readOnly: readOnly);
     final dateFormat = DateFormat('yyyy/MM/dd');
     return rows.where((row) {
       if (row.isEmpty) return false;
@@ -81,6 +85,10 @@ class CsvLoader {
 
   static Future<List<double>> loadTodayRadarScores() async {
     final data = await loadLatestCsvData('HappinessLevelDB1_v2.csv');
+    return radarScoresFromLatestRow(data);
+  }
+
+  static List<double> radarScoresFromLatestRow(List<List<String>> data) {
     if (data.length <= 1) return List.filled(7, 0.0);
     final last = data.last;
     return List.generate(7, (i) {
@@ -131,7 +139,7 @@ class CsvLoader {
   static Future<List<Map<String, String>>> loadCsv(String filename) async {
     final dir = await getApplicationDocumentsDirectory();
     final path = '${dir.path}/$filename';
-    final file = File(path);
+    final file = await LegacyDataBoundary.checkedFile(dir, filename);
     if (!await file.exists()) {
       throw Exception('CSV file not found at $path');
     }
@@ -176,9 +184,9 @@ class CsvLoader {
 
 
   // 補助：指定日付の行を取得
-  static Future<List<String>?> getRowForDate(DateTime date) async {
+  static Future<List<String>?> getRowForDate(DateTime date, {bool readOnly = false}) async {
     final csvData = await CsvLoader.loadLatestCsvData(
-        'HappinessLevelDB1_v2.csv'); //8/3 ✅
+        'HappinessLevelDB1_v2.csv', readOnly: readOnly);
     final targetDate = DateFormat('yyyy/MM/dd').format(date);
     for (var row in csvData) {
       if (row.isNotEmpty && row[0] == targetDate) {
@@ -203,8 +211,8 @@ class CsvLoader {
   }
 
 
-  static Future<String> loadMemoForDate(DateTime date) async {
-    final row = await getRowForDate(date);
+  static Future<String> loadMemoForDate(DateTime date, {bool readOnly = false}) async {
+    final row = await getRowForDate(date, readOnly: readOnly);
     return row != null && row.length > 17 ? row[17] : '';
   }
 
@@ -234,7 +242,9 @@ class CsvLoader {
     try {
       final directory = await getApplicationDocumentsDirectory();
       final filePath = '${directory.path}/HappinessLevelDB1_v2.csv';
-      final file = File(filePath);
+      final file = await LegacyDataBoundary.checkedFile(
+        directory, 'HappinessLevelDB1_v2.csv', writes: true,
+      );
 
       if (await file.exists()) {
         print('📄 CSVファイルは既に存在しています: $filePath');
@@ -356,7 +366,7 @@ class CsvLoader {
   Future<void> ensureCsvSeeded(String filename) async {
     print('🟢 ensureCsvSeeded: called for $filename'); // <- リリースでも出力される
     final dir = await getApplicationDocumentsDirectory();
-    final file = File('${dir.path}/$filename');
+    final file = await LegacyDataBoundary.checkedFile(dir, filename, writes: true);
 
     if (!await file.exists()) {
       print('📦 assets から $filename をコピー開始');
@@ -378,30 +388,33 @@ class CsvLoader {
 ───────────────────────────────────────────────*/
   // ★ force を追加（既存呼び出しはそのまま動きます）
   static Future<List<List<String>>> loadLatestCsvData(
-      String filename, { bool force = false }
+      String filename, { bool force = false, bool readOnly = false }
       ) async {
 
     try {
       final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/$filename');
+      final file = await LegacyDataBoundary.checkedFile(dir, filename);
+      if (await LegacyDataBoundary.managed(dir)) readOnly = true;
 
-      if (!await file.exists()) {
+      if (!readOnly && !await file.exists()) {
         debugPrint('📄 ファイルが存在しません: ${file.path}');
         // ✅ リリースモードでも assets からコピー
         debugPrint('📦 assets から $filename をコピー開始（モード問わず）');
         final assetData = await rootBundle.loadString('assets/$filename');
         await file.writeAsString(assetData);
         debugPrint('✅ assets から $filename をコピー完了: ${file.path}');
-      } else {
+      } else if (!readOnly) {
         if (kCsvVerbose) debugPrint('ℹ️ 既にファイル存在: ${file.path}');
         // ✅ バックアップを取る（同じ内容でもOK）
-        final backupFile = File('${file.path}.bak');
+        final backupFile = DataFileBoundary(dir).file('$filename.bak');
         await backupFile.writeAsString(await file.readAsString());
         if (kCsvVerbose) debugPrint('🗂️ バックアップ作成: ${backupFile.path}');
       }
 
       // ① 読み込み + パース（空行除外付き）
-      final raw = await file.readAsString();
+      final raw = readOnly && !await file.exists()
+          ? await rootBundle.loadString('assets/$filename')
+          : await file.readAsString();
       final data = _robustCsvParse(raw);
       if (data.isEmpty) {
         // 空ならヘッダーのみ返す
@@ -512,7 +525,7 @@ class CsvLoader {
 ───────────────────────────────────────────────*/
   Future<List<List<String>>> loadCsvFromFileSystem(String filename) async {
     final dir = await getApplicationDocumentsDirectory();
-    final file = File('${dir.path}/$filename');
+    final file = await LegacyDataBoundary.checkedFile(dir, filename);
 
     if (!await file.exists()) return [];
 
@@ -545,8 +558,8 @@ class CsvLoader {
   static Future<bool> restoreCsvFromBackup(String filename) async {
     try {
       final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/$filename');
-      final backupFile = File('${dir.path}/$filename.bak');
+      final file = await LegacyDataBoundary.checkedFile(dir, filename, writes: true);
+      final backupFile = await LegacyDataBoundary.checkedFile(dir, '$filename.bak');
 
       if (!await backupFile.exists()) return false;
 
@@ -579,9 +592,15 @@ class CsvLoader {
     return _aiCommentLogHeader.join(',');
   }
 
-  static Future<File> getAiCommentBackupFile() async {
+  static Future<File> getAiCommentBackupFile({bool createIfMissing = true}) async {
     final dir = await getApplicationDocumentsDirectory();
-    final file = File('${dir.path}/ai_comment_log_backup.csv');
+    await LegacyDataBoundary.requireLegacy(directory: dir);
+    return _legacyAiBackup(dir, createIfMissing: createIfMissing);
+  }
+
+  static Future<File> _legacyAiBackup(Directory dir, {bool createIfMissing = true}) async {
+    final file = DataFileBoundary(dir).file(AiHistoryStore.backupFile);
+    if (!createIfMissing) return file;
 
     if (!(await file.exists())) {
       await file.create(recursive: true);
@@ -597,8 +616,9 @@ class CsvLoader {
   }
 
   static Future<File> getAiCommentBackupPrevFile() async {
+    await LegacyDataBoundary.requireLegacy();
     final dir = await getApplicationDocumentsDirectory();
-    return File('${dir.path}/ai_comment_log_backup_prev.csv');
+    return DataFileBoundary(dir).file(AiHistoryStore.previousBackupFile);
   }
 
 
@@ -630,6 +650,7 @@ class CsvLoader {
   }
 
   static Future<void> backupAiCommentLogBeforeWrite() async {
+    await LegacyDataBoundary.requireLegacy();
     try {
       final logFile = await getAiCommentLogFilePathOnly();
       final backupFile = await getAiCommentBackupFile();
@@ -662,6 +683,7 @@ class CsvLoader {
     }
   }
   static Future<void> backupAiCommentLogAfterWrite() async {
+    await LegacyDataBoundary.requireLegacy();
     try {
       final src = await getAiCommentLogFile();
       final dst = await getAiCommentBackupFile();
@@ -682,7 +704,12 @@ class CsvLoader {
     }
   }
 
+  /// Restoration/migration of old AI history is suspended until a managed
+  /// restore workflow can preserve deletion intent.
+  static Future<bool> legacyAiMaintenanceAllowed() async => false;
+
   static Future<bool> restoreAiCommentLogFromBackup() async {
+    if (!await legacyAiMaintenanceAllowed()) return false;
     try {
       final logFile = await getAiCommentLogFilePathOnly();
       final backupFile = await getAiCommentBackupFile();
@@ -745,8 +772,8 @@ class CsvLoader {
   }
 *///一時的に下記に置き換え
 
-  static Future<String> _readAiCommentLogRawWithFallback() async {
-    final logFile = await getAiCommentLogFilePathOnly();
+  static Future<String> _readAiCommentLogRawWithFallback(Directory dir) async {
+    final logFile = DataFileBoundary(dir).file(AiHistoryStore.mainFile);
 
     if (await logFile.exists()) {
       final raw = await logFile.readAsString();
@@ -755,7 +782,7 @@ class CsvLoader {
       }
     }
 
-    final backupFile = await getAiCommentBackupFile();
+    final backupFile = await _legacyAiBackup(dir);
     if (await backupFile.exists()) {
       final backupRaw = await backupFile.readAsString();
       if (backupRaw.trim().isNotEmpty) {
@@ -826,6 +853,7 @@ class CsvLoader {
   }
 
   static Future<int> repairAiCommentLog() async {
+    if (!await legacyAiMaintenanceAllowed()) return 0;
     final rows = await loadAiCommentLog();
     final normalized = _normalizeAiCommentRows(rows);
     await writeAiCommentLog(normalized);
@@ -837,7 +865,7 @@ class CsvLoader {
 /*//一時的に置き換える
   static Future<File> getAiCommentLogFile() async {
     final dir = await getApplicationDocumentsDirectory();
-    final file = File('${dir.path}/ai_comment_log.csv');
+    final file = DataFileBoundary(dir).file(AiHistoryStore.mainFile);
 
     if (!(await file.exists())) {
       await file.create(recursive: true);
@@ -873,12 +901,13 @@ class CsvLoader {
 
   static Future<File> getAiCommentLogFilePathOnly() async {
     final dir = await getApplicationDocumentsDirectory();
-    return File('${dir.path}/ai_comment_log.csv');
+    return DataFileBoundary(dir).file(AiHistoryStore.mainFile);
   }
 */////一時的に下記コードに置き換える
   static Future<File> getAiCommentLogFile() async {
+    await LegacyDataBoundary.requireLegacy();
     final dir = await getApplicationDocumentsDirectory();
-    final file = File('${dir.path}/ai_comment_log.csv');
+    final file = DataFileBoundary(dir).file(AiHistoryStore.mainFile);
 
     if (!(await file.exists())) {
       await file.create(recursive: true);
@@ -954,105 +983,257 @@ class CsvLoader {
 
   // CSV → List<Map> 変換（オプション）
 // CSV → List<Map> 変換（オプション）
-  static Future<List<Map<String, String>>> loadAiCommentLog() async {
-    Future<List<Map<String, String>>> parseRaw(String raw, {required String sourceLabel}) async {
-      final rows = _robustCsvParse(raw);
-      if (rows.length <= 1) {
-        debugPrint('[loadAiCommentLog:$sourceLabel] rows<=1');
-        return <Map<String, String>>[];
-      }
-
-      final headers = rows.first
-          .map((e) => e.toString().replaceAll('\uFEFF', '').trim().toLowerCase())
-          .toList();
-
-      final parsed = rows.skip(1).map((row) {
-        final values = row.map((e) => e.toString()).toList();
-
-        final List<String> padded = <String>[];
-        if (values.length < headers.length) {
-          padded.addAll(values);
-          padded.addAll(List<String>.filled(headers.length - values.length, ''));
-        } else {
-          padded.addAll(values.sublist(0, headers.length));
-        }
-
-        final m = Map<String, String>.fromIterables(headers, padded);
-
-        if (m.containsKey('comment')) {
-          m['comment'] = CsvLoader.sanitizeCommentForDisplay(m['comment'] ?? '');
-        }
-        if (m.containsKey('memo')) {
-          m['memo'] = (m['memo'] ?? '').toString();
-        }
-
-        return m;
-      }).toList();
-
-      final normalized = _normalizeAiCommentRows(parsed);
-
-      final dailyCount =
-          normalized.where((r) => (r['type'] ?? '').trim().toLowerCase() == 'daily').length;
-      final weeklyCount =
-          normalized.where((r) => (r['type'] ?? '').trim().toLowerCase() == 'weekly').length;
-      final monthlyCount =
-          normalized.where((r) => (r['type'] ?? '').trim().toLowerCase() == 'monthly').length;
-
-      debugPrint('[loadAiCommentLog:$sourceLabel] parsed=${parsed.length} normalized=${normalized.length}');
-      debugPrint('[loadAiCommentLog:$sourceLabel] daily=$dailyCount weekly=$weeklyCount monthly=$monthlyCount');
-
-      for (final r in normalized.take(5)) {
-        debugPrint('[loadAiCommentLog:$sourceLabel:first5] date=${r['date']} type=${r['type']}');
-      }
-      for (final r in normalized.reversed.take(5)) {
-        debugPrint('[loadAiCommentLog:$sourceLabel:last5] date=${r['date']} type=${r['type']}');
-      }
-
-      return normalized;
+  static List<Map<String, String>> _parseAiCommentLogForDisplay(
+    String raw, {String? sourceLabel}
+  ) {
+    final rows = _robustCsvParse(raw);
+    if (rows.length <= 1) {
+      if (sourceLabel != null) debugPrint('[loadAiCommentLog:$sourceLabel] rows<=1');
+      return <Map<String, String>>[];
     }
 
-    // ① まず本体を読む
-    final raw = await _readAiCommentLogRawWithFallback();
-    final mainRows = await parseRaw(raw, sourceLabel: 'main');
+    final headers = rows.first
+        .map((e) => e.toString().replaceAll('\uFEFF', '').trim().toLowerCase())
+        .toList();
 
-    // ② 本体が十分読めていれば採用
-    if (mainRows.length >= 10) {
-      return mainRows;
-    }
+    final parsed = rows.skip(1).map((row) {
+      final values = row.map((e) => e.toString()).toList();
 
-    debugPrint('⚠️ loadAiCommentLog: main log looks suspicious (${mainRows.length} rows). Trying backups...');
-
-    // ③ backup を試す
-    final backupFile = await getAiCommentBackupFile();
-    if (await backupFile.exists()) {
-      final backupRaw = await backupFile.readAsString();
-      final backupRows = await parseRaw(backupRaw, sourceLabel: 'backup');
-      if (backupRows.length > mainRows.length) {
-        debugPrint('✅ loadAiCommentLog: using backup (${backupRows.length} rows)');
-        return backupRows;
+      final List<String> padded = <String>[];
+      if (values.length < headers.length) {
+        padded.addAll(values);
+        padded.addAll(List<String>.filled(headers.length - values.length, ''));
+      } else {
+        padded.addAll(values.sublist(0, headers.length));
       }
-    }
 
-    // ④ backup_prev を試す
-    final prevBackupFile = await getAiCommentBackupPrevFile();
-    if (await prevBackupFile.exists()) {
-      final prevRaw = await prevBackupFile.readAsString();
-      final prevRows = await parseRaw(prevRaw, sourceLabel: 'backup_prev');
-      if (prevRows.length > mainRows.length) {
-        debugPrint('✅ loadAiCommentLog: using backup_prev (${prevRows.length} rows)');
-        return prevRows;
+      final m = Map<String, String>.fromIterables(headers, padded);
+
+      if (m.containsKey('comment')) {
+        m['comment'] = CsvLoader.sanitizeCommentForDisplay(m['comment'] ?? '');
       }
+      if (m.containsKey('memo')) {
+        m['memo'] = (m['memo'] ?? '').toString();
+      }
+
+      return m;
+    }).toList();
+
+    final normalized = _normalizeAiCommentRows(parsed);
+
+    if (sourceLabel == null) return normalized;
+
+    final dailyCount =
+        normalized.where((r) => (r['type'] ?? '').trim().toLowerCase() == 'daily').length;
+    final weeklyCount =
+        normalized.where((r) => (r['type'] ?? '').trim().toLowerCase() == 'weekly').length;
+    final monthlyCount =
+        normalized.where((r) => (r['type'] ?? '').trim().toLowerCase() == 'monthly').length;
+
+    debugPrint('[loadAiCommentLog:$sourceLabel] parsed=${parsed.length} normalized=${normalized.length}');
+    debugPrint('[loadAiCommentLog:$sourceLabel] daily=$dailyCount weekly=$weeklyCount monthly=$monthlyCount');
+
+    for (final r in normalized.take(5)) {
+      debugPrint('[loadAiCommentLog:$sourceLabel:first5] date=${r['date']} type=${r['type']}');
+    }
+    for (final r in normalized.reversed.take(5)) {
+      debugPrint('[loadAiCommentLog:$sourceLabel:last5] date=${r['date']} type=${r['type']}');
     }
 
-    // ⑤ どれもダメなら本体を返す
-    return mainRows;
+    return normalized;
   }
 
+  // The current backup takes precedence over the previous generation.
+  static Future<T> _selectAiCommentSource<T extends Object>(
+    T main,
+    Future<T?> Function() backup,
+    Future<T?> Function() previous,
+    int Function(T) rowCount,
+  ) async {
+    final count = rowCount(main);
+    if (count >= 10) return main;
+    final currentBackup = await backup();
+    if (currentBackup != null && rowCount(currentBackup) > count) {
+      return currentBackup;
+    }
+    final previousBackup = await previous();
+    if (previousBackup != null && rowCount(previousBackup) > count) {
+      return previousBackup;
+    }
+    return main;
+  }
 
-  /// AIコメントをCSVに1行ずつ追記する
-  /// AIコメントをCSVに1行ずつ追記する
-  /// AIコメントをCSVに1行ずつ追記する
-  static Future<void> appendAiCommentLog({
+  static Future<List<Map<String, String>>> loadAiCommentLog() async {
+    final dir = await getApplicationDocumentsDirectory();
+    await LegacyDataBoundary.requireLegacy(directory: dir);
+    final boundary = DataFileBoundary(dir);
+    for (final name in [AiHistoryStore.mainFile, AiHistoryStore.backupFile,
+        AiHistoryStore.previousBackupFile]) {
+      await boundary.file(name).exists();
+    }
+    final main = _parseAiCommentLogForDisplay(
+      await _readAiCommentLogRawWithFallback(dir), sourceLabel: 'main',
+    );
+    return _selectAiCommentSource(
+      main,
+      () async {
+        final file = await _legacyAiBackup(dir);
+        return await file.exists()
+            ? _parseAiCommentLogForDisplay(await file.readAsString(), sourceLabel: 'backup')
+            : null;
+      },
+      () async {
+        final file = DataFileBoundary(dir).file(AiHistoryStore.previousBackupFile);
+        return await file.exists()
+            ? _parseAiCommentLogForDisplay(await file.readAsString(), sourceLabel: 'backup_prev')
+            : null;
+      },
+      (rows) => rows.length,
+    );
+  }
+
+  // Normalize record separators for parsing only. Quoted field contents stay intact.
+  static String _normalizeAiLogSeparators(String raw) {
+    final text = StringBuffer();
+    var inQuotes = false;
+    for (var i = 0; i < raw.length; i++) {
+      final char = raw[i];
+      if (char == '"') inQuotes = !inQuotes; // Escaped pairs toggle twice.
+      if (char == '\r' && !inQuotes && i + 1 < raw.length && raw[i + 1] == '\n') {
+        continue;
+      }
+      text.write(char);
+    }
+    return text.toString();
+  }
+
+  static List<List<dynamic>> _parseAiLogForGeneration(String raw) {
+    final rows = CsvToListConverter(
+      eol: '\n',
+      shouldParseNumbers: false,
+      allowInvalid: false,
+    ).convert(_normalizeAiLogSeparators(raw));
+    if (rows.isEmpty) {
+      throw const FormatException('Missing AI comment history header');
+    }
+    final headers = rows.first.map((cell) => _norm(cell.toString())).toList();
+    if (headers.toSet().length != headers.length ||
+        !headers.toSet().containsAll(['date', 'type', 'comment'])) {
+      throw const FormatException('Unrecognized AI comment history header');
+    }
+    final dateIndex = headers.indexOf('date');
+    final typeIndex = headers.indexOf('type');
+    rows.removeWhere((row) => row.every((cell) => cell.toString().trim().isEmpty));
+    for (final row in rows.skip(1)) {
+      if (row.length > headers.length || row.length <= dateIndex ||
+          row.length <= typeIndex || _normalizeAiLogDate(row[dateIndex].toString()).isEmpty ||
+          !_isValidAiLogType(row[typeIndex].toString())) {
+        throw const FormatException('Unrecognized AI comment history row');
+      }
+    }
+    return rows;
+  }
+
+  static String _aiLogEol(String raw) =>
+      raw.split('\n').first.endsWith('\r') ? '\r\n' : '\n';
+
+  static Map<String, String>? _findAiLogRow(
+    List<List<dynamic>> rows,
+    String date,
+    String type,
+  ) {
+    final headers = rows.first.map((cell) => _norm(cell.toString())).toList();
+    final dateIndex = headers.indexOf('date');
+    final typeIndex = headers.indexOf('type');
+    for (final row in rows.skip(1).toList().reversed) {
+      if (dateIndex >= row.length || typeIndex >= row.length) continue;
+      if (_normalizeAiLogDate(row[dateIndex].toString()) != date ||
+          _norm(row[typeIndex].toString()) != type) {
+        continue;
+      }
+      return {
+        for (var i = 0; i < headers.length; i++)
+          headers[i]: i < row.length ? row[i].toString() : '',
+      };
+    }
+    return null;
+  }
+
+  static Future<List<int>?> _readAiHistoryBytes(File file) async {
+    try {
+      return await file.readAsBytes();
+    } on PathNotFoundException {
+      return null;
+    }
+  }
+
+  static Future<List<File>> _aiHistoryFiles() async => [
+    await getAiCommentLogFilePathOnly(),
+    await getAiCommentBackupFile(createIfMissing: false),
+    await getAiCommentBackupPrevFile(),
+  ];
+
+  static ({String raw, List<List<dynamic>> rows}) _parseAiHistorySource(List<int>? bytes) {
+    final raw = utf8.decode(bytes ?? const []);
+    final text = raw.trim().isEmpty ? '${_aiCommentHeaderLine()}\n' : raw;
+    return (raw: text, rows: _parseAiLogForGeneration(text));
+  }
+
+  static bool _isAiHistoryPrefix(List<List<dynamic>> backup, List<List<dynamic>> main) {
+    if (backup.length <= 1) return true;
+    if (backup.length > main.length) return false;
+    for (var i = 0; i < backup.length; i++) {
+      if (!listEquals(backup[i], main[i])) return false;
+    }
+    return true;
+  }
+
+  /// Null means a confirmed missing key. An empty map means generation is blocked.
+  /// An existing row with an empty comment still counts as saved.
+  static Future<Map<String, String>?> loadAiCommentForGeneration({
+    required String date,
+    required String type,
+  }) async {
+    await LegacyDataBoundary.requireLegacy();
+    try {
+      final files = await _aiHistoryFiles();
+      final bytes = [for (final file in files) await _readAiHistoryBytes(file)];
+      return await _checkAiHistorySources(bytes, date, type);
+    } on FormatException {
+      return const {};
+    } on FileSystemException {
+      return const {};
+    }
+  }
+
+  static Future<Map<String, String>?> _checkAiHistorySources(
+    List<List<int>?> bytes, String date, String type,
+  ) async {
+    final sources = bytes.map(_parseAiHistorySource).toList();
+    final main = sources.first;
+    // The display loader starts with the current backup when the main file is empty.
+    final useBackup = utf8.decode(bytes.first ?? const []).trim().isEmpty;
+    final selected = await _selectAiCommentSource(
+      useBackup ? 1 : 0,
+      () async => 1,
+      () async => 2,
+      (index) => _parseAiCommentLogForDisplay(sources[index].raw).length,
+    );
+    final key = _normalizeAiLogDate(date);
+    final kind = _norm(type);
+    for (final index in [selected, for (var i = 0; i < sources.length; i++) if (i != selected) i]) {
+      final row = _findAiLogRow(sources[index].rows, key, kind);
+      if (row != null) return row;
+    }
+    if ((selected != 0 && sources[selected].rows.length > 1) ||
+        sources.skip(1).any((source) => !_isAiHistoryPrefix(source.rows, main.rows))) {
+      return const {};
+    }
+    return null;
+  }
+
+  /// Adds a missing key while retaining the existing CSV bytes and header.
+  static Future<bool> appendAiCommentLog({
     required String date,
     required String type,
     required String comment,
@@ -1064,51 +1245,76 @@ class CsvLoader {
     required String gratitude3,
     required String memo,
   }) async {
+    await LegacyDataBoundary.requireLegacy();
     final normalizedDate = _normalizeAiLogDate(date);
-    final normalizedType = type.trim().toLowerCase();
-
-    if (normalizedDate.isEmpty) {
-      debugPrint('⚠️ appendAiCommentLog skipped: invalid date="$date"');
-      return;
-    }
-    if (!_isValidAiLogType(normalizedType)) {
-      debugPrint('⚠️ appendAiCommentLog skipped: invalid type="$type"');
-      return;
+    final normalizedType = _norm(type);
+    if (normalizedDate.isEmpty || !_isValidAiLogType(normalizedType)) {
+      return false;
     }
 
-    final rows = await loadAiCommentLog();
+    final files = await _aiHistoryFiles();
+    Directory? tempDir;
+    try {
+      final original = [for (final file in files) await _readAiHistoryBytes(file)];
+      if (await _checkAiHistorySources(original, normalizedDate, normalizedType) != null) {
+        return false;
+      }
+      final file = files.first;
+      final source = _parseAiHistorySource(original.first);
+      final raw = source.raw;
+      final eol = _aiLogEol(raw);
+      final rows = source.rows;
+      final newRow = {
+        'date': normalizedDate,
+        'type': normalizedType,
+        'comment': comment,
+        'score': score,
+        'sleep': sleep,
+        'walk': walk,
+        'gratitude1': gratitude1,
+        'gratitude2': gratitude2,
+        'gratitude3': gratitude3,
+        'memo': memo,
+      };
+      final cells = rows.first.map((header) =>
+          _sanitizeAiLogCell(newRow[_norm(header.toString())] ?? '')).toList();
+      final line = ListToCsvConverter(eol: eol).convert([cells]);
 
-    // 新規ユーザーやテスト環境ではログが少ないのは正常。
-// 0〜数件でも追記できるようにする。
-    if (rows.isEmpty) {
-      debugPrint('ℹ️ appendAiCommentLog: starting new AI comment log');
+      final boundary = DataFileBoundary(file.parent);
+      tempDir = await boundary.checkDirectory(file.parent.path).createTemp('ai-comment-');
+      final tempFile = boundary.file('${p.basename(tempDir.path)}/history.csv');
+      final originalBytes = original.first;
+      final prefix = utf8.decode(originalBytes ?? const []).trim().isEmpty
+          ? utf8.encode(raw)
+          : originalBytes!;
+      final staged = [
+        ...prefix,
+        ...utf8.encode('${raw.endsWith('\n') ? '' : eol}$line'),
+      ];
+      await tempFile.writeAsBytes(staged, flush: true);
+      if (!listEquals(await tempFile.readAsBytes(), staged)) return false;
+
+      for (var i = 0; i < files.length; i++) {
+        if (!listEquals(await _readAiHistoryBytes(files[i]), original[i])) {
+          return false;
+        }
+      }
+      await tempFile.rename(file.path);
+      // Keep the existing recovery generations. Rotating them is a separate operation.
+      return true;
+    } on FileSystemException {
+      return false;
+    } on FormatException {
+      return false;
+    } finally {
+      try {
+        if (tempDir != null) {
+          await DataFileBoundary(files.first.parent).removeDirectory(tempDir);
+        }
+      } on FileSystemException {
+        // Cleanup failure does not change the outcome of the main-file commit.
+      }
     }
-
-    rows.add(<String, String>{
-      'date': normalizedDate,
-      'type': normalizedType,
-      'comment': _sanitizeAiLogCell(comment),
-      'score': _sanitizeAiLogCell(score),
-      'sleep': _sanitizeAiLogCell(sleep),
-      'walk': _sanitizeAiLogCell(walk),
-      'gratitude1': _sanitizeAiLogCell(gratitude1),
-      'gratitude2': _sanitizeAiLogCell(gratitude2),
-      'gratitude3': _sanitizeAiLogCell(gratitude3),
-      'memo': _sanitizeAiLogCell(memo),
-    });
-
-    final normalizedRows = _normalizeAiCommentRows(rows);
-
-    // ★ 念のため、追加後に件数が不自然なら止める
-    if (rows.length >= 10 && normalizedRows.length < rows.length - 3) {
-      debugPrint(
-        '⚠️ appendAiCommentLog aborted after normalize: '
-            'before=${rows.length} after=${normalizedRows.length}',
-      );
-      return;
-    }
-
-    await writeAiCommentLog(normalizedRows);
   }
 
   // ===============================
@@ -1117,10 +1323,29 @@ class CsvLoader {
   // 形式: createdAt,date,text
   // ===============================
 
-  static Future<File> getFavoriteWordsFile() async {
-    final dir = await getApplicationDocumentsDirectory();
-    final file = File(p.join(dir.path, 'favorite_words.csv'));
+  static Future<File> _favoriteWordsSource(Directory? directory) async {
+    final dir = directory ?? await getApplicationDocumentsDirectory();
+    return DataFileBoundary(dir).file('favorite_words.csv');
+  }
 
+  static Future<bool> canModifyFavoriteWords({Directory? directory}) async {
+    try {
+      final file = await _favoriteWordsSource(directory);
+      await _favoriteWordsBackup(file).exists();
+      if (await file.exists()) _parseFavoriteWords(await file.readAsString());
+      return true;
+    } on FileSystemException {
+      return false;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  static File _favoriteWordsBackup(File file) =>
+      DataFileBoundary(file.parent).file('favorite_words.csv.bak');
+
+  static Future<File> getFavoriteWordsFile({Directory? directory}) async {
+    final file = await _favoriteWordsSource(directory);
     if (!await file.exists()) {
       await file.writeAsString('createdAt,date,text\n');
     } else {
@@ -1133,11 +1358,15 @@ class CsvLoader {
   static Future<void> appendFavoriteWord({
     required DateTime date,
     required String text,
+    Directory? directory,
   }) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
 
-    final file = await getFavoriteWordsFile();
+    final source = await _favoriteWordsSource(directory);
+    await _favoriteWordsBackup(source).exists();
+    if (await source.exists()) _parseFavoriteWords(await source.readAsString());
+    final file = await getFavoriteWordsFile(directory: source.parent);
     final createdAt = DateTime.now().toIso8601String();
     final dateStr = DateFormat('yyyy/MM/dd').format(date);
 
@@ -1193,11 +1422,14 @@ class CsvLoader {
   // ✅ favorite_words.csv を安全に読み込む（カンマ/改行混入でも壊れにくい）
 // 戻り値の型は、あなたの _items に入れている型に合わせてください。
 // ここでは Map<String, String> で返します（createdAt/date/text）。
-  static Future<List<Map<String, String>>> loadFavoriteWords() async {
-    final file = await getFavoriteWordsFile();
+  static Future<List<Map<String, String>>> loadFavoriteWords({Directory? directory}) async {
+    final file = await _favoriteWordsSource(directory);
     if (!await file.exists()) return [];
+    return _parseFavoriteWords(await file.readAsString());
+  }
 
-    final raw = await file.readAsString();
+  static List<Map<String, String>> _parseFavoriteWords(String raw) {
+    if (raw.startsWith('\uFEFF')) raw = raw.substring(1);
     final lines = raw.split('\n');
 
     final items = <Map<String, String>>[];
@@ -1205,19 +1437,21 @@ class CsvLoader {
     for (final line in lines) {
       final s = line.trim();
       if (s.isEmpty) continue;
-      if (s.startsWith('createdAt,')) continue;
+      if (s == 'createdAt,date,text') continue;
 
       // ★ 先頭2カンマだけで分割
       final i1 = s.indexOf(',');
-      if (i1 < 0) continue;
+      if (i1 < 0) throw const FormatException('Invalid favorites record');
       final i2 = s.indexOf(',', i1 + 1);
-      if (i2 < 0) continue;
+      if (i2 < 0) throw const FormatException('Invalid favorites record');
 
       final createdAt = s.substring(0, i1).trim();
       final date = s.substring(i1 + 1, i2).trim();
       final text = s.substring(i2 + 1).trim();
 
-      if (!createdAt.contains('T')) continue;
+      if (!createdAt.contains('T') || date.isEmpty || text.isEmpty) {
+        throw const FormatException('Invalid favorites record');
+      }
 
       items.add({
         'createdAt': createdAt,
@@ -1234,11 +1468,16 @@ class CsvLoader {
 
   static Future<void> deleteFavoriteWord({
     required String createdAt,
+    Directory? directory,
   }) async {
-    final file = await getFavoriteWordsFile();
+    final dir = directory ?? await getApplicationDocumentsDirectory();
+    final bak = DataFileBoundary(dir).file('favorite_words.csv.bak');
+    final backupExists = await bak.exists();
+    final file = await _favoriteWordsSource(dir);
     if (!await file.exists()) return;
 
     final original = await file.readAsString();
+    _parseFavoriteWords(original);
     final rawLines = original.replaceAll('\r\n', '\n').split('\n');
 
     // ヘッダー維持（なければ付ける）
@@ -1275,13 +1514,8 @@ class CsvLoader {
     final newText = out.join('\n') + '\n';
 
     // 念のためバックアップ（初回だけ）
-    try {
-      final bak = File(file.path + '.bak');
-      if (!await bak.exists()) {
-        await bak.writeAsString(original);
-      }
-    } catch (_) {
-      // backup失敗は無視（削除本体を優先）
+    if (!backupExists) {
+      await bak.writeAsString(original);
     }
 
     await file.writeAsString(newText, mode: FileMode.write);
@@ -1291,68 +1525,27 @@ class CsvLoader {
     }
   }
 
-  static Future<void> repairFavoriteWordsCsvIfNeeded() async {
-    final file = await getFavoriteWordsFile();
+  static Future<void> repairFavoriteWordsCsvIfNeeded({Directory? directory}) async {
+    final dir = directory ?? await getApplicationDocumentsDirectory();
+    final bak = DataFileBoundary(dir).file('favorite_words.csv.bak');
+    final backupExists = await bak.exists();
+    final file = await getFavoriteWordsFile(directory: dir);
     const header = 'createdAt,date,text';
-
-    if (!await file.exists()) {
-      await file.writeAsString('$header\n', mode: FileMode.write);
-      return;
-    }
-
     final original = await file.readAsString();
-    final normalized = original.replaceAll('\r\n', '\n');
-    final rawLines = normalized.split('\n');
+    // Explicit maintenance may normalize a known layout. Unknown rows are
+    // rejected before changing either the original or its recovery copy.
+    _parseFavoriteWords(original);
+    final body = original.startsWith('\uFEFF') ? original.substring(1) : original;
+    final lines = body.replaceAll('\r\n', '\n').split('\n')
+        .where((line) => line.trim().isNotEmpty)
+        .toList();
+    final hasHeader = lines.isNotEmpty && lines.first.trim() == header;
+    final newText = [header, ...lines.skip(hasHeader ? 1 : 0)].join('\n') + '\n';
+    if (newText == original) return;
 
-    // 空ファイルならヘッダーだけ
-    if (rawLines.isEmpty || rawLines.every((l) => l.trim().isEmpty)) {
-      await file.writeAsString('$header\n', mode: FileMode.write);
-      return;
+    if (!backupExists) {
+      await bak.writeAsString(original);
     }
-
-    final hasHeader = rawLines.first.trim() == header;
-
-    // 出力は必ずヘッダー付き
-    final out = <String>[header];
-
-    // 1行=1レコード前提。ただし途中改行で壊れていて
-    // 「カンマが2つ未満の行」が出たら前行に結合して救済（捨てない）
-    Iterable<String> dataLines = rawLines;
-    if (hasHeader) dataLines = rawLines.skip(1);
-
-    for (final line in dataLines) {
-      final l = line.trimRight();
-      if (l.isEmpty) continue;
-
-      final commaCount = ','.allMatches(l).length;
-      if (commaCount >= 2) {
-        out.add(l);
-      } else {
-        // 壊れた行は前行に結合（前行が無ければそのまま追加）
-        if (out.length >= 2) {
-          out[out.length - 1] = out.last + ' ' + l;
-        } else {
-          out.add(l);
-        }
-      }
-    }
-
-    final newText = out.join('\n') + '\n';
-
-    // 変更なしなら何もしない
-    final current = (hasHeader ? normalized : '$header\n$normalized').replaceAll('\r\n', '\n');
-    if (newText == current || newText == normalized) {
-      return;
-    }
-
-    // 念のためバックアップ（初回だけ）
-    try {
-      final bak = File(file.path + '.bak');
-      if (!await bak.exists()) {
-        await bak.writeAsString(original);
-      }
-    } catch (_) {}
-
     await file.writeAsString(newText, mode: FileMode.write);
 
     if (kDebugMode) {
@@ -1488,7 +1681,8 @@ class CsvLoader {
 // CSVをList<Map<String, String>>形式で読み込む（ヘッダーあり）
   //CSVの全行（ヘッダー以外）を「列名 → 値」のマップ形式で扱えるようにする
   static Future<List<Map<String, String>>> loadCsvAsMaps(File file) async {
-    final content = await file.readAsLines();
+    final checked = await LegacyDataBoundary.checkedFile(file.parent, p.basename(file.path));
+    final content = await checked.readAsLines();
     if (content.length < 2) return [];
 
     final headers = content.first.split(',');
@@ -1524,9 +1718,9 @@ class CsvLoader {
 
 
   // CSV全行取得
-  static Future<List<List<String>>> loadCsvRows() async {
+  static Future<List<List<String>>> loadCsvRows({bool readOnly = false}) async {
     // ❷ これなら存在しなくても自動配置→読み込み
-    return await loadLatestCsvData('HappinessLevelDB1_v2.csv');
+    return await loadLatestCsvData('HappinessLevelDB1_v2.csv', readOnly: readOnly);
   }
 
 // 指定日付のデータのみ取得（DateTime引数対応）
@@ -1536,8 +1730,8 @@ class CsvLoader {
     return rows.where((row) => row.isNotEmpty && row[0] == dateStr).toList();
   }
 
-  static Future<List<String>> loadGratitudeForDate(DateTime date) async {
-    final rows = await loadCsvRows();
+  static Future<List<String>> loadGratitudeForDate(DateTime date, {bool readOnly = false}) async {
+    final rows = await loadCsvRows(readOnly: readOnly);
     final targetDateStr = DateFormat('yyyy/MM/dd').format(date);
     for (final row in rows) {
       if (row.isNotEmpty && row[0] == targetDateStr) {
@@ -1546,8 +1740,8 @@ class CsvLoader {
     }
     return [];
   }
-  static Future<String> loadHappinessScoreForDate(DateTime date) async {
-    final rows = await loadCsvRows();
+  static Future<String> loadHappinessScoreForDate(DateTime date, {bool readOnly = false}) async {
+    final rows = await loadCsvRows(readOnly: readOnly);
     final targetDateStr = DateFormat('yyyy/MM/dd').format(date);
     for (final row in rows) {
       if (row.isNotEmpty && row[0] == targetDateStr) {
@@ -1557,8 +1751,8 @@ class CsvLoader {
     return '';
   }
   // レーダーは「睡眠の質 / ウォーキング時間 / ストレッチ時間 / 感謝数」
-  static Future<List<double>> loadRadarScoresForDate(DateTime date) async {
-    final rows = await loadCsvRows();
+  static Future<List<double>> loadRadarScoresForDate(DateTime date, {bool readOnly = false}) async {
+    final rows = await loadCsvRows(readOnly: readOnly);
     final targetDateStr = DateFormat('yyyy/MM/dd').format(date);
     for (final row in rows) {
       if (row.isNotEmpty && row[0] == targetDateStr) {
@@ -1576,6 +1770,7 @@ class CsvLoader {
   /// {date, type, comment, ...} をキー(date+type)でUPSERTする
   /// {date, type, comment, ...} をキー(date+type)でUPSERTする
   static Future<void> upsertAiCommentLog(Map<String, String> row) async {
+    await LegacyDataBoundary.requireLegacy();
     final all = await loadAiCommentLog();
 
     final String keyDate = _normalizeAiLogDate(row['date'] ?? '');
@@ -1621,8 +1816,8 @@ class CsvLoader {
   // 小文字ヘッダのAIコメントログ（date,type,comment,score,sleep,walk,gratitude1,gratitude2,gratitude3,memo）
   // 小文字ヘッダのAIコメントログ（date,type,comment,score,sleep,walk,gratitude1,gratitude2,gratitude3,memo）
   static Future<void> saveAiCommentLog(List<Map<String, String>> rows) async {
+    await LegacyDataBoundary.requireLegacy();
     final file = await getAiCommentLogFilePathOnly();
-    await file.parent.create(recursive: true);
 
     await backupAiCommentLogBeforeWrite();
 
@@ -1638,7 +1833,7 @@ class CsvLoader {
     ];
 
     final String csvText = const ListToCsvConverter().convert(data);
-    final tmpFile = File('${file.path}.tmp');
+    final tmpFile = DataFileBoundary(file.parent).file('${p.basename(file.path)}.tmp');
     await tmpFile.writeAsString(csvText, flush: true);
     await tmpFile.rename(file.path);
 
@@ -1704,8 +1899,8 @@ class CsvLoader {
 // 小文字ヘッダのAIコメントログを上書き保存するユーティリティ
 // 受け取り: rows = List<Map<String,String>>  （キーは 'date','type','comment',...）
   static Future<void> writeAiCommentLog(List<Map<String, String>> rows) async {
+    await LegacyDataBoundary.requireLegacy();
     final file = await getAiCommentLogFilePathOnly();
-    await file.parent.create(recursive: true);
 
     await backupAiCommentLogBeforeWrite();
 
@@ -1743,7 +1938,7 @@ class CsvLoader {
     ];
 
     final String csvText = const ListToCsvConverter().convert(data);
-    final tmpFile = File('${file.path}.tmp');
+    final tmpFile = DataFileBoundary(file.parent).file('${p.basename(file.path)}.tmp');
     await tmpFile.writeAsString(csvText, flush: true);
     await tmpFile.rename(file.path);
 
@@ -1910,6 +2105,7 @@ class CsvLoader {
   /// - 感謝数は 感謝1〜3 の非空件数から再計算
   /// - 最終的に公式ヘッダ順＆日付昇順で保存
   static Future<void> importCsvSafely(File pickedFile) async {
+    await LegacyDataBoundary.requireLegacy();
     // ★ 関数の先頭ログ（リクエストされた “開始ログ”）
     debugPrint('[IMPORT] importCsvSafely: begin file=${pickedFile.path}');
 
@@ -1922,6 +2118,20 @@ class CsvLoader {
 
     // 2) 既存CSVを読み出して Map に（公式ヘッダ順に近づける）
     final existingMatrix = await loadLatestCsvData('HappinessLevelDB1_v2.csv');
+    final csvText = const ListToCsvConverter().convert(
+      mergeDailyImport(existingMatrix, importedMaps),
+    );
+    final file = await getCsvFile();
+    await file.writeAsString(csvText, flush: true);final tmpFile = DataFileBoundary(file.parent).file('${p.basename(file.path)}.tmp');
+    await tmpFile.writeAsString(csvText, flush: true);
+    await tmpFile.rename(file.path);
+    debugPrint('[IMPORT] importCsvSafely: done');
+  }
+
+  static List<List<String>> mergeDailyImport(
+    List<List<String>> existingMatrix,
+    List<Map<String, String>> importedMaps,
+  ) {
     final existingHeader = existingMatrix.isNotEmpty
         ? existingMatrix.first.map((e) => e.toString()).toList()
         : header;
@@ -2051,12 +2261,7 @@ class CsvLoader {
       rows.add(header.map((h) => (m[h] ?? '').toString()).toList());
     }
 
-    final file = await getCsvFile();
-    final csvText = const ListToCsvConverter().convert(rows);
-    await file.writeAsString(csvText, flush: true);final tmpFile = File('${file.path}.tmp');
-    await tmpFile.writeAsString(csvText, flush: true);
-    await tmpFile.rename(file.path);
-    debugPrint('[IMPORT] importCsvSafely: done; rows=${rows.length - 1}');
+    return rows;
   }
 
   /// 既存 ai_comment_log.csv の後処理（安全停止版）
@@ -2068,15 +2273,8 @@ class CsvLoader {
 
 
 // --- isolate で CSV を読む（UIブロック回避） ---
-  List<List<String>> _readCsvIsolate(String path) {
-    final f = File(path);
-    if (!f.existsSync()) return const [];
-    final lines = f.readAsLinesSync();
-    if (lines.isEmpty) return const [];
-    return lines.map((l) => l.split(',')).toList();
-  }
-
   Future<void> backupAiCommentLog() async {
+    await LegacyDataBoundary.requireLegacy();
     final file = await getAiCommentLogFile();
     final backup = await getAiCommentBackupFile();
 
@@ -2086,8 +2284,9 @@ class CsvLoader {
     }
   }
   static Future<File> getAiCommentLogFilePathOnly() async {
+    await LegacyDataBoundary.requireLegacy();
     final dir = await getApplicationDocumentsDirectory();
-    return File('${dir.path}/ai_comment_log.csv');
+    return DataFileBoundary(dir).file(AiHistoryStore.mainFile);
   }
 
 

@@ -1,8 +1,9 @@
+import '../services/managed_app_data.dart';
+import '../services/ai_history_store.dart';
 import 'dart:convert'; // 先頭に追加// Utf8Encoder 用
 import 'package:flutter/material.dart';
 import 'package:awesome_notifications/awesome_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:csv/csv.dart';
 import 'dart:io';
 import 'package:my_flutter_app_pro/utils/csv_loader.dart';
@@ -104,6 +105,76 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
+  DailyAiDeletionResult? _managedDeletion;
+  DailyRecordVersion? _managedDailyVersion;
+  int _managedLoadRequest = 0;
+
+  Future<void> _readManagedDeletion(ManagedAppData data) async {
+    await data.start();
+    final result = await data.daily.inspectPendingDeletion();
+    if (mounted) setState(() => _managedDeletion = result);
+  }
+
+  List<Widget> _managedDeletionStatus(ManagedAppData data) {
+    final result = _managedDeletion;
+    if (result == null || (result.daily == DailyDeletionStatus.unchanged &&
+        result.dates.isEmpty)) return const [];
+    final ja = Localizations.localeOf(context).languageCode == 'ja';
+    if (result.cancellation != DailyDeletionCancellation.none) {
+      final state = result.cancellation;
+      final message = switch (state) {
+        DailyDeletionCancellation.available => ja
+            ? '日々の記録は削除されていません。削除を安全に取り消せます。'
+            : 'Daily records were not deleted. You can safely cancel the deletion.',
+        DailyDeletionCancellation.cleanupPending => ja
+            ? '削除は取り消されました。取消の後処理が残っています。'
+            : 'Deletion was cancelled. Cancellation cleanup is pending.',
+        _ => ja ? '削除を取り消しました。' : 'Deletion was cancelled.',
+      };
+      return [
+        ListTile(title: Text(message)),
+        if (state != DailyDeletionCancellation.cancelled)
+          TextButton(
+            onPressed: () async {
+              final result = await data.daily.cancelUncommittedDeletion();
+              if (!mounted) return;
+              setState(() => _managedDeletion = result);
+              await _reloadSavedDates();
+            },
+            child: Text(state == DailyDeletionCancellation.cleanupPending
+                ? (ja ? '取消の後処理を再試行' : 'Retry cancellation cleanup')
+                : (ja ? '削除を取り消す' : 'Cancel deletion')),
+          ),
+      ];
+    }
+    final daily = switch (result.daily) {
+      DailyDeletionStatus.committed => ja ? '日々の記録は削除済みです。' : 'Daily records were deleted.',
+      DailyDeletionStatus.unknown => ja ? '日々の記録の削除状況を確認中です。' : 'Daily record deletion is being verified.',
+      _ => ja ? '日々の記録は削除されていません。' : 'Daily records were not deleted.',
+    };
+    final ai = switch (result.ai) {
+      LinkedAiDeletionStatus.committed => ja ? 'AIコメントは削除済みです。' : 'The AI comments were deleted.',
+      LinkedAiDeletionStatus.committedPendingCleanup => ja
+        ? 'AIコメントは削除済みです。履歴の後処理が残っています。'
+        : 'The AI comments were deleted. History cleanup is pending.',
+      LinkedAiDeletionStatus.pending => ja
+        ? 'AIコメントの削除を再試行できます。' : 'You can retry deleting the AI comments.',
+      _ => ja ? '削除状況を確認中です。対象のAIコメントは表示されません。'
+        : 'Deletion is being verified. Affected AI comments are hidden.',
+    };
+    return [
+      ListTile(title: Text(daily), subtitle: Text(ai)),
+      if (result.canRetryAi)
+        TextButton(
+          onPressed: () async {
+            final retry = await data.daily.retryAiOnly();
+            if (mounted) setState(() => _managedDeletion = retry);
+          },
+          child: Text(ja ? 'AIコメントの削除を再試行' : 'Retry AI comment deletion'),
+        ),
+    ];
+  }
+
   // ← 既存の state フィールド群の下に追加
   List<String> _header = [];
   List<String> _headerNorm = []; // 追加：正規化版ヘッダー
@@ -177,12 +248,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    final managed = ManagedAppScope.of(context);
+    if (managed != null) {
+      _loadCSV();
+      _readManagedDeletion(managed);
+      return;
+    }
     _loadNotificationTimes();
     _loadPreferences();
     _loadCSV();
     // ▼ 呼びかけ名の初期値
     UserPrefs.getDisplayName().then((v) {
-      if (!mounted) return;
+      if (!mounted || ManagedAppScope.of(context) != null) return;
       _displayNameCtrl.text = (v ?? '').trim();
       setState(() {});
     });
@@ -212,6 +289,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveNotificationTimes() async {
+    if (ManagedAppScope.of(context) != null) return;
     final t = AppLocalizations.of(context)!;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt('morning_hour', _morningTime.hour);
@@ -409,6 +487,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveWeightPreferences() async {
+    if (ManagedAppScope.of(context) != null) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble('weightSleep', _weightSleep);
     await prefs.setDouble('weightStretch', _weightStretch);
@@ -535,6 +614,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const SizedBox(width: 8),
             ElevatedButton(
               onPressed: () async {
+                if (ManagedAppScope.of(context) != null) return;
                 final name = _displayNameCtrl.text.trim();
                 await UserPrefs.setDisplayName(name); // 既存の保存関数
                 //if (mounted) {
@@ -557,6 +637,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _importCsv() async {
+    final data = ManagedAppScope.of(context);
+    if (data != null) {
+      final bytes = await data.pickCsv();
+      if (bytes == null || !mounted) return;
+      final t = AppLocalizations.of(context);
+      try {
+        final result = await data.importDaily(bytes);
+        if (!mounted) return;
+        if (result.committed) await _reloadSavedDates();
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+          result.committed ? t.settingsCsvImportedSafely : t.reflectionSearchLoadFailedBody,
+        )));
+      } on Exception {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t.reflectionSearchLoadFailedBody)));
+      }
+      return;
+    }
     // 0) ユーザーにCSVを選んでもらう
     final res = await FilePicker.platform.pickFiles(
       type: FileType.custom,
@@ -624,7 +721,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _loadCSV() async {
     // CSV(ヘッダー込み) 読み込み
-    final rows = await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv');
+    final managed = ManagedAppScope.of(context);
+    final request = ++_managedLoadRequest;
+    if (managed != null) await managed.start();
+    final version = await managed?.daily.readDailyVersion();
+    final rows = managed == null
+        ? await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv')
+        : version == null ? <List<String>>[] : ManagedAppData.decodeDaily(version.bytes);
+    if (request != _managedLoadRequest) return;
+    _managedDailyVersion = version;
+    if (!mounted) return;
 
     if (rows.length <= 1) {
       setState(() {
@@ -738,8 +844,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 
   Future<void> _saveCsvData() async {
-    final dir = await getApplicationDocumentsDirectory();
-    final file = File('${dir.path}/HappinessLevelDB1_v2.csv'); // ファイル名統一
+    final file = await CsvLoader.getCsvFile();
     const header = [
       '日付',
       '幸せ感レベル',
@@ -782,6 +887,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     if (datesToDelete.isEmpty) return;
 
+    final data = ManagedAppScope.of(context);
+    final plan = data == null || _managedDailyVersion == null ? null
+        : await data.daily.planDeletion(dates: datesToDelete, expected: _managedDailyVersion);
+    if (!mounted) return;
+    if (data != null && plan == null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t.reflectionSearchLoadFailedBody)));
+      return;
+    }
+
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
@@ -794,6 +908,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (ok != true) return;
+
+    if (data != null) {
+      final result = await data.daily.commitDeletion(plan!);
+      final observed = result.daily == DailyDeletionStatus.committed
+          ? result
+          : await data.daily.inspectPendingDeletion();
+      if (!mounted) return;
+      setState(() => _managedDeletion = observed);
+      await _reloadSavedDates();
+      return;
+    }
 
     _csvData = _csvData.where((row) {
       final normalizedDate = row[0]?.toString().trim();
@@ -823,6 +948,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _deleteAll() async {
+    if (ManagedAppScope.of(context) != null) {
+      setState(() => _selected = List<bool>.filled(_csvData.length, true));
+      await _deleteSelectedRows();
+      return;
+    }
     setState(() {
       for (int i = 0; i < _selected.length; i++) {
         _selected[i] = true;
@@ -868,6 +998,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(children: [
         // 見出し → 内容：通知設定
         // 折りたたみ：通知設定
+        if (ManagedAppScope.of(context) == null)
         _sectionTile(
           icon: Icons.notifications,
         //  title: '通知設定',
@@ -877,6 +1008,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
 
 // 折りたたみ：重み設定
+        if (ManagedAppScope.of(context) == null)
         _sectionTile(
           icon: Icons.tune,
           //title: '重み設定',
@@ -886,6 +1018,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
 
 // 折りたたみ：呼びかけ名
+        if (ManagedAppScope.of(context) == null)
         _sectionTile(
           icon: Icons.badge,
           //title: '呼びかけ名',
@@ -901,7 +1034,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         if (!kReleaseMode)
         _sectionTile(
           icon: Icons.auto_fix_high_outlined,
-          title: 'AIコメント（日次/週次/月次）再生成',
+          title: t.aiCommentRegenerate,
           initiallyExpanded: false,
           child: _AiRegeneratePanel(onDone: () async {
             // CSV/一覧の再読み込み（あなたの既存ヘルパ）
@@ -924,9 +1057,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 // --- 課金（管理・復元） -----------------------------------------
         //// 本番では非表示。開発ビルドのみ表示する
-        //if (kDebugMode) ...[
+        //if (kDebugMode && ManagedAppScope.of(context) == null) ...[
         // 本番では非表示。debug/profileで表示する
-        if (!kReleaseMode) ...[
+        if (!kReleaseMode && ManagedAppScope.of(context) == null) ...[
           ExpansionTile(
             leading: const Icon(Icons.workspace_premium_outlined),
             title: const Text(
@@ -970,7 +1103,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ),
         ],
-        if (kDebugMode) ...[
+        if (kDebugMode && ManagedAppScope.of(context) == null) ...[
           const SizedBox(height: 12),
           TextButton(
             onPressed: () async {
@@ -1282,11 +1415,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           subtitle: Text(t.settingsDataMigrationSubtitle),
 
           onTap: () async {
+              if (ManagedAppScope.of(context) != null) {
+                await _importCsv();
+                return;
+              }
               await MigrationGuideModal.show(context);  // ← まずガイドを表示
               // その後、実際の取り込み画面へ遷移させたい場合は、show の直後に push する
               // Navigator.push(context, MaterialPageRoute(builder: (_) => const DataImportScreen()));
 
-              // 既存の「上書き保存」実装は全削除してOK。安全マージを直呼び。
               final result = await FilePicker.platform.pickFiles(
                 type: FileType.custom,
                 allowedExtensions: ['csv'],
@@ -1305,7 +1441,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             },
          ),
 
-        if (!kReleaseMode) _buildAiCommentRestoreTile(),
+        if (ManagedAppScope.of(context) case final data?)
+          ..._managedDeletionStatus(data)
+        else if (!kReleaseMode) _buildAiCommentRestoreTile(),
 
 
 
@@ -1317,11 +1455,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
               subtitle: const Text('今日のひとこと／週次／月次の全履歴をCSVにバックアップ'),
 
               onTap: () async {
-                await AiCommentExporter.exportCsv(context);
+                final data = ManagedAppScope.of(context);
+                if (data != null) {
+                  await AiCommentExporter.exportCsv(context, reader: data.reader, managed: data);
+                } else {
+                  await AiCommentExporter.exportCsv(context);
+                }
               },
             ),
 // （開発）この端末ローカルの課金状態だけ初期化
-          if (kDebugMode)
+          if (kDebugMode && ManagedAppScope.of(context) == null)
             ListTile(
               leading: const Icon(Icons.restart_alt),
               title: const Text('課金のローカル状態をリセット（開発用）'),
@@ -1357,6 +1500,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               title: const Text('CSV復元（.bak）【開発用】'),
               subtitle: const Text('Documents 内の .bak/.csv を読み込んで Pro 形式へ取り込み'),
               onTap: () async {
+                final data = ManagedAppScope.of(context);
+                if (data != null) {
+                  final result = await chooseManagedDailyRestore(context, data);
+                  if (result?.committed == true && mounted) await _reloadSavedDates();
+                  return;
+                }
                 final candidates = await LegacyImportService.findBakFilesInDocuments();
                 if (candidates.isEmpty) {
                   if (!context.mounted) return;
@@ -1514,6 +1663,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
       trailing: ElevatedButton(
         onPressed: () async {
+          if (ManagedAppScope.of(context) != null) return;
           await UserPrefs.setDisplayName(_displayNameCtrl.text);
           if (!context.mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
@@ -1560,14 +1710,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
         ElevatedButton.icon(
           icon: const Icon(Icons.healing),
-          label: const Text('AIコメント履歴CSVを修復（並び替え・整形）'),
-          onPressed: () async {
-            final n = await CsvLoader.repairAiCommentLog();
-            if (!mounted) return;
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('修復完了：$n 件を整形しました')),
-            );
-          },
+          label: const Text('AIコメント履歴CSVを修復（停止中）'),
+          onPressed: null,
         ),
 
         // ✅ 追加：通知テスト画面
@@ -1662,6 +1806,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _buildAiCommentRestoreTile() {
     return ListTile(
+      enabled: false,
       leading: const Icon(Icons.restore),
       title: const Text(
         'AIコメント履歴を復元',
@@ -1677,6 +1822,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 
   Future<void> _launchUrl(String url) async {
+    if (ManagedAppScope.of(context) != null) return;
     final t = AppLocalizations.of(context)!;
     final uri = Uri.parse(url);
     if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
@@ -1707,30 +1853,6 @@ class _AiRegeneratePanelState extends State<_AiRegeneratePanel> {
   String _kind = 'daily'; // 'daily' | 'weekly' | 'monthly'
   bool _busy = false;
 
-  // ▼▼▼ これを _AiRegeneratePanelState クラス内に「新規追加」してください ▼▼▼
-  Future<T> _withRetry<T>(
-      Future<T> Function() body, {
-        int maxAttempts = 3,
-        Duration delay = const Duration(milliseconds: 600),
-      }) async {
-    Object? lastErr;
-    for (var i = 0; i < maxAttempts; i++) {
-      try {
-        return await body();
-      } catch (e) {
-        lastErr = e;
-        if (i < maxAttempts - 1) {
-          await Future.delayed(delay);
-          continue;
-        }
-        rethrow; // 規定回数失敗で投げる
-      }
-    }
-    // ここには来ないが型満たし
-    throw lastErr ?? Exception('unknown error');
-  }
-
-
   Future<void> _pickDate() async {
     final now = DateTime.now();
     final first = DateTime(now.year - 3, 1, 1);
@@ -1758,6 +1880,25 @@ class _AiRegeneratePanelState extends State<_AiRegeneratePanel> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
+      final data = ManagedAppScope.of(context);
+      if (data != null) {
+        final date = switch (_kind) {
+          'weekly' => _toSunday(_picked), 'monthly' => _toEom(_picked), _ => _picked,
+        };
+        if (!await data.start()) return;
+        final outcome = await data.writer.commitMutation(DeleteAiHistoryKey(date: _fmt(date), type: _kind));
+        if (!mounted) return;
+        final ja = Localizations.localeOf(context).languageCode == 'ja';
+        final message = switch (outcome) {
+          AiHistoryCommitStatus.committed => ja ? 'AIコメントは削除済みです。' : 'The AI comments were deleted.',
+          AiHistoryCommitStatus.committedPendingCleanup => ja
+              ? 'AIコメントは削除済みです。履歴の後処理が残っています。'
+              : 'The AI comments were deleted. History cleanup is pending.',
+          _ => ja ? '削除状況を確認中です。' : 'Deletion is being verified.',
+        };
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+        return;
+      }
       if (_kind == 'daily') {
         await AiCommentService.hardDeleteByDateType(_fmt(_picked), 'daily');
       } else if (_kind == 'weekly') {
@@ -1785,57 +1926,9 @@ class _AiRegeneratePanelState extends State<_AiRegeneratePanel> {
   }
 
 
-  Future<void> _deleteThenRegen() async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    try {
-      bool ok = false;
-      String userMsg = '再生成しました';
-
-      if (_kind == 'daily') {
-        final day = DateTime(_picked.year, _picked.month, _picked.day);
-        final key = _fmt(day);
-        await AiCommentService.hardDeleteByDateType(key, 'daily');
-        final resText = await AiCommentService.ensureDailySaved(day);
-        ok = _s(resText).isNotEmpty;
-
-      } else if (_kind == 'weekly') {
-        final sun = _toSunday(_picked);
-        final key = _fmt(sun);
-        await AiCommentService.hardDeleteByDateType(key, 'weekly');
-        final res = await AiCommentService.ensureWeeklySaved(sun);
-        ok = ((res['comment'] ?? '').toString().trim().isNotEmpty);
-      } else {
-        final eom = _toEom(_picked);
-        final key = _fmt(eom);
-        await AiCommentService.hardDeleteByDateType(key, 'monthly');
-        final res = await AiCommentService.ensureMonthlySaved(eom);
-        ok = ((res['comment'] ?? '').toString().trim().isNotEmpty);
-      }
-
-
-      await widget.onDone();
-
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(userMsg)),
-      );
-    } catch (e) {
-      debugPrint('[AI REGEN] deleteThenRegen error: $e');
-      if (!mounted) return;
-      // ここは「通信・サーバ」系の失敗とみなして伝える
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('再生成に失敗しました（${e.runtimeType}）')),
-      );
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-
-
   @override
   Widget build(BuildContext context) {
+    final t = AppLocalizations.of(context);
     final hint = (_kind == 'daily')
         ? '日次: 選択日その日が対象（yyyy/MM/dd）'
         : (_kind == 'weekly')
@@ -1880,12 +1973,14 @@ class _AiRegeneratePanelState extends State<_AiRegeneratePanel> {
             ),
             const SizedBox(width: 12),
             ElevatedButton.icon(
-              onPressed: _busy ? null : _deleteThenRegen,
+              onPressed: null,
               icon: const Icon(Icons.auto_fix_high),
-              label: const Text('削除 → 再生成'),
+              label: Text(t.aiCommentRegenerate),
             ),
           ],
         ),
+        const SizedBox(height: 8),
+        Text(t.aiCommentRegenerationPaused),
         if (_busy) const Padding(
           padding: EdgeInsets.only(top: 8.0),
           child: LinearProgressIndicator(minHeight: 2),
