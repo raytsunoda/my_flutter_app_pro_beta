@@ -1,3 +1,6 @@
+import '../gen_l10n/app_localizations.dart';
+import '../l10n/ai_result_message.dart';
+import '../services/ai_history_generation_service.dart';
 import '../services/managed_app_data.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -375,7 +378,7 @@ class _AIPartnerScreenState extends State<_AIPartnerScreenContent> {
     setState(() {
       _selectedRowDate = today;
       _hasTodayDaily = view.classifyKey(today, 'daily') == AiHistoryKeyStatus.saved;
-      aiResponse = !view.available ? s.aiCommentError
+      aiResponse = !view.available ? AppLocalizations.of(context).aiResultSaveUnverified
           : daily?.trim().isNotEmpty == true ? daily! : s.aiNone;
       _weeklyPreview = preview == null ? null : {'date': visibleSunday, 'comment': preview};
       if (_showWeekly) {
@@ -395,24 +398,37 @@ class _AIPartnerScreenState extends State<_AIPartnerScreenContent> {
     if (!_isCurrent) return;
     final reader = widget.aiHistoryReader;
     if (reader != null) {
-      final data = ManagedAppScope.of(context);
+      final data = widget.scope;
+      AiHistoryGenerationResult? daily;
+      AiHistoryGenerationResult? weekly;
       if (data != null) {
         final now = data.now();
         final row = await _findRowStrict(_fmt(now));
         if (!_isCurrent) return;
         if (row != null && _hasAnyInput(row)) {
-          await data.withGeneration((service) async {
-            final daily = await service.ensureDaily(now);
-            if (!_isCurrent) return daily;
-            return service.ensureWeekly(_visibleSunday(now));
-          }, canStart: () => _isCurrent);
+          daily = await data.withGeneration(
+            (service) => service.ensureDaily(now),
+            canStart: () => _isCurrent,
+          );
+          if (!_isCurrent) return;
+          weekly = await data.withGeneration(
+            (service) => service.ensureWeekly(_visibleSunday(now)),
+            canStart: () => _isCurrent,
+          );
         }
         if (!_isCurrent) return;
       }
       await _refreshManagedPartner(reader);
+      if (!_isCurrent) return;
+      final notice = aiResultMessage(AppLocalizations.of(context), daily);
+      if (notice != null && _hasTodayDaily != true) {
+        setState(() => aiResponse = notice);
+      } else if (notice != null) {
+        _showResultNotice(daily);
+      }
+      _showResultNotice(weekly);
       return;
     }
-    final langCode = S.of(context).locale.languageCode; // ←追加
     // まずは「考え中です…」表示にする
     setState(() {
       aiResponse = s.thinking;
@@ -444,48 +460,52 @@ class _AIPartnerScreenState extends State<_AIPartnerScreenContent> {
       final now = DateTime.now();
 
       // 3) 日次・週次コメントをそれぞれ try/catch で安全に呼ぶ
-      Map<String, dynamic>? daily;
-      Map<String, dynamic>? weekly;
+      AiHistoryGenerationResult daily;
+      AiHistoryGenerationResult weekly;
 
       try {
         daily = await AiCommentService.ensureDailySaved(now);
-      } catch (e, st) {
-        debugPrint('[AI] ensureDailySaved error: $e\n$st');
+      } catch (_) {
+        daily = const AiHistoryGenerationResult(AiHistoryGenerationStatus.generationUnavailable);
       }
 
       if (!_isCurrent) return;
       try {
         final visibleSunday = _visibleSunday(now);
         weekly = await AiCommentService.ensureWeeklySaved(visibleSunday);
-      } catch (e, st) {
-        debugPrint('[AI] ensureWeeklySaved error: $e\n$st');
+      } catch (_) {
+        weekly = const AiHistoryGenerationResult(AiHistoryGenerationStatus.generationUnavailable);
       }
 
       if (!_isCurrent) return;
 
-      final dailyText = (daily?['comment'] as String?)?.trim() ?? '';
+      final dailyText = daily.comment?.trim() ?? '';
+      final notice = aiResultMessage(AppLocalizations.of(context), daily);
 
       // 4) コメントがあればそれを表示、なければタイムアウト/エラー用のメッセージ
       setState(() {
-        aiResponse = dailyText.isNotEmpty
-            ? dailyText
-         //   : '⚠️ コメントの取得に時間がかかったか、うまく作れなかったようです。\n時間をおいてもう一度お試しください。';
-      : '⚠️ s.aiCommentTimeout';
-
-        _weeklyPreview = weekly;
-        _hasTodayDaily = dailyText.isNotEmpty;
+        aiResponse = daily.isSaved ? dailyText : notice ?? s.aiNone;
+        _weeklyPreview = weekly.isSaved
+            ? {'date': _fmt(_visibleSunday(now)), 'comment': weekly.comment}
+            : null;
+        _hasTodayDaily = daily.isSaved;
       });
-    } catch (e, st) {
-      // どこかで予期せぬ例外が出ても必ず「考え中」を解除
-      debugPrint('[AI] _fetchAiComment fatal: $e\n$st');
+      if (daily.isSaved) _showResultNotice(daily);
+      _showResultNotice(weekly);
+    } catch (_) {
       if (!_isCurrent) return;
       setState(() {
-        aiResponse =
-     //   '⚠️ コメントの取得中にエラーが発生しました。\n時間をおいてもう一度お試しください。';
-      '⚠️ s.aiCommentError';
-
+        aiResponse = AppLocalizations.of(context).aiResultUnavailable;
         _weeklyPreview = null;
       });
+    }
+  }
+
+  void _showResultNotice(AiHistoryGenerationResult? result) {
+    if (!_isCurrent) return;
+    final notice = aiResultMessage(AppLocalizations.of(context), result);
+    if (notice != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(notice)));
     }
   }
 
@@ -495,15 +515,14 @@ class _AIPartnerScreenState extends State<_AIPartnerScreenContent> {
     if (!_isCurrent) return;
     final reader = widget.aiHistoryReader;
     if (reader != null) {
-      final data = ManagedAppScope.of(context);
-      if (data != null) {
-        await data.withGeneration(
-          (service) => service.ensureWeekly(data.now()),
-          canStart: () => _isCurrent,
-        );
-        if (!_isCurrent) return;
-      }
+      final data = widget.scope;
+      final result = await data?.withGeneration(
+        (service) => service.ensureWeekly(data.now()),
+        canStart: () => _isCurrent,
+      );
+      if (!_isCurrent) return;
       await _refreshManagedPartner(reader);
+      _showResultNotice(result);
       return;
     }
     final now = DateTime.now();
@@ -518,19 +537,15 @@ class _AIPartnerScreenState extends State<_AIPartnerScreenContent> {
     if (!_isCurrent) return;
 
     setState(() {
-      final dateLabel = r['date'] ?? _fmt(lastSunday);
-      final comment = (r['comment'] ?? '').toString().trim();
+      final dateLabel = _fmt(lastSunday);
+      final comment = r.comment?.trim() ?? '';
 
-      _weeklyMessage = comment.isEmpty
-          // ? '（対象週末日: $dateLabel）\n※この週のコメントは保存されていません。\n'
-          // '週次コメントは必要なデータが保存されていれば「毎週日曜」に生成されます。'
-          // : '（対象週末日: $dateLabel）\n$comment';
-          //? '${s.weeklyTarget(dateLabel)}\n${s.isJa ? '※この週のコメントは保存されていません。\n週次コメントは必要なデータが保存されていれば「毎週日曜」に生成されます。' : 'No saved comment for this week.'}'
-          ? '${s.weeklyTarget(dateLabel)}\n${s.weeklyCommentMissing}'
-      : '${s.weeklyTarget(dateLabel)}\n$comment';
+      _weeklyMessage = '${s.weeklyTarget(dateLabel)}\n'
+          '${r.isSaved ? comment : s.weeklyCommentMissing}';
 
       _hasFetchedWeekly = true;
     });
+    _showResultNotice(r);
   }
 
 
@@ -903,13 +918,16 @@ class _AIPartnerScreenState extends State<_AIPartnerScreenContent> {
     return FilledButton.icon(
       onPressed: () async {
         if (!_isCurrent) return;
-        await AiCommentService.ensureDailySavedForDate(today);
+        final result = await AiCommentService.ensureDailySavedForDate(today);
         await _refreshHasDaily();
         if (!_isCurrent) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-       //   const SnackBar(content: Text('AIコメントを保存しました')),
-          SnackBar(content: Text(s.savedSnack)),
-        );
+        if (result.newlyCommitted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(s.savedSnack)),
+          );
+        } else {
+          _showResultNotice(result);
+        }
       },
       icon: const Icon(Icons.smart_toy),
      // label: const Text('AIコメントを生成して保存'),

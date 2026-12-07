@@ -448,5 +448,12 @@
   },
   "favoriteWordsReadUnavailable": "Favorites could not be read safely.",
   "favoriteWordsChangesUnavailable": "You can view favorites, but changes are currently unavailable.",
-  "managedDependencyUnavailable": "The required data is unavailable in this configuration."
+  "managedDependencyUnavailable": "The required data is unavailable in this configuration.",
+  "aiResultTimeout": "The AI is taking longer than expected to respond. Please try again later.",
+  "aiResultNetworkError": "Couldn't connect to the AI. Please check your internet connection and try again.",
+  "aiResultUnavailable": "Couldn't retrieve an AI comment. Please try again later.",
+  "aiResultSaveFailed": "Couldn't save the AI comment.",
+  "aiResultSaveUnverified": "Couldn't verify whether the AI comment was saved.",
+  "aiResultDailyRecordSaved": "Your daily record has been saved.",
+  "aiResultCleanupPending": "The AI comment was saved. History cleanup is pending."
 }

@@ -62,7 +62,7 @@ class _Fixture {
 
   File file(String name) => File('${directory.path}/$name');
 
-  Future<AiHistoryDraft?> generate(AiHistoryKey key) async {
+  Future<AiHistoryDraftOutcome?> generate(AiHistoryKey key) async {
     calls.add(key);
     final fake = onGenerate;
     return fake == null ? const AiHistoryDraft('Synthetic text') : fake(key);

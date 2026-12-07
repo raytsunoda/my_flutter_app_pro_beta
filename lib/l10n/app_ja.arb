@@ -473,5 +473,12 @@
   },
   "favoriteWordsReadUnavailable": "お気に入りを安全に読み取れませんでした。",
   "favoriteWordsChangesUnavailable": "現在、お気に入りは閲覧できますが、変更できません。",
-  "managedDependencyUnavailable": "この構成では必要なデータにアクセスできません。"
+  "managedDependencyUnavailable": "この構成では必要なデータにアクセスできません。",
+  "aiResultTimeout": "AIからの応答に時間がかかっています。時間をおいて、もう一度お試しください。",
+  "aiResultNetworkError": "AIに接続できませんでした。通信環境をご確認のうえ、もう一度お試しください。",
+  "aiResultUnavailable": "AIコメントを取得できませんでした。時間をおいて、もう一度お試しください。",
+  "aiResultSaveFailed": "AIコメントを保存できませんでした。",
+  "aiResultSaveUnverified": "AIコメントの保存状態を確認できませんでした。",
+  "aiResultDailyRecordSaved": "今日の記録は保存されていますので、ご安心ください。",
+  "aiResultCleanupPending": "AIコメントは保存済みです。履歴の後処理が残っています。"
 }

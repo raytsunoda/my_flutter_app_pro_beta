@@ -133,9 +133,10 @@ final class ManagedAppData {
     String type,
     Iterable<DateTime> dates, {
     bool Function()? canStart,
+    void Function(AiHistoryGenerationResult)? onResult,
   }) async =>
       isPro() && await start() && canStart?.call() != false
-          ? generation.backfill(type, dates)
+          ? generation.backfill(type, dates, onResult: onResult)
           : 0;
 
   Future<DailyWriteResult> importDaily(List<int> bytes) {

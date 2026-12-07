@@ -1,7 +1,6 @@
 // lib/services/ai_comment_service.dart
 import 'dart:convert';
-import 'package:csv/csv.dart';
-import 'package:http/http.dart' as http;
+import 'ai_communication.dart';
 import 'package:intl/intl.dart';
 import '../utils/csv_loader.dart';
 import 'ai_history_generation_service.dart';
@@ -16,7 +15,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../utils/user_prefs.dart';
 import 'package:path/path.dart' as p;
 import 'data_file_boundary.dart';
-import 'dart:async';
 import 'dart:ui'; // ← Locale を使うため（未importなら追加）
 
 
@@ -69,21 +67,6 @@ Map<String, String>? _toRow(Map<String, dynamic> m) {
   return {'date': date, 'type': type, 'comment': comment};
 }
 
-
-
-
-
-
-
-Future<http.Response> _postWithTimeout(
-    String url, {
-      required Map<String, String> headers,
-      required Object body,
-    }) {
-  return http
-      .post(Uri.parse(url), headers: headers, body: jsonEncode(body))
-      .timeout(const Duration(seconds: 30));
-}
 
 
 
@@ -170,8 +153,8 @@ DateTime _monthlyVisibleCutoff(DateTime now) =>
 
 
 class AiCommentService {
-  static final Map<String, Future<Map<String, String>>>
-      _monthlyEnsureInFlight = {};
+  static final _ensureInFlight = <(String, String), Future<AiHistoryGenerationResult>>{};
+  static Future<void> _appendTail = Future.value();
 
   // --- ADD: 英語用の感謝追記（保険） ---
   static String _ensureGratitudeMentionEn(String text, List<String> candidates) {
@@ -591,141 +574,194 @@ static const _csvName = 'HappinessLevelDB1_v2.csv';
       final end = DateFormat('yyyy/MM/dd').parseStrict(key.date);
       if (key.type == 'daily') {
         final matrix = await CsvLoader.loadLatestCsvData(
-          'HappinessLevelDB1_v2.csv',
-          readOnly: true,
+          'HappinessLevelDB1_v2.csv', readOnly: true,
         );
         final row = CsvLoader.getRowByExactDate(matrix, end);
-        if (row == null || !_rowHasAnyInput(row)) return null;
-        final memo = row['memo'] ?? '';
-        final comment = await _requestDailyComment(memo: memo, displayDate: end);
-        if (comment.trim().isEmpty || comment.trimLeft().startsWith('⚠')) {
-          return null;
+        if (row == null || !_rowHasAnyInput(row)) {
+          return const AiHistoryDraftNotEligible();
         }
-        return AiHistoryDraft(
-          comment,
-          score: await CsvLoader.loadHappinessScoreForDate(end, readOnly: true),
-          memo: memo,
-        );
+        final memo = row['memo'] ?? '';
+        final result = await _requestDailyResult(memo: memo, displayDate: end);
+        return switch (result) {
+          AiCommunicationFailure() => AiHistoryDraftFailure(result),
+          AiCommunicationSuccess(:final comment) => AiHistoryDraft(
+            comment,
+            score: await CsvLoader.loadHappinessScoreForDate(end, readOnly: true),
+            memo: memo,
+          ),
+        };
       }
 
-      final weekly = key.type == 'weekly';
-      final now = DateTime.now();
-      final eligible = weekly
-          ? _canCreateWeeklyFor(end, now)
-          : _canCreateMonthlyFor(end, now);
-      if (!eligible) return null;
-      final start = weekly
-          ? end.subtract(const Duration(days: 6))
-          : DateTime(end.year, end.month, 1);
-      if (!await _hasActualRowsInRange(start, end)) return null;
-      final comment = await _requestPeriodComment(
-        startDate: start,
-        endDate: end,
-        type: key.type,
-      );
-      if (comment.trim().isEmpty) return null;
-      return AiHistoryDraft(
-        comment.replaceAll(RegExp(r'\r\n|\r|\n'), ' ').trim(),
-      );
+      return _generatePeriodDraft(end, key.type);
     });
   }
 
-  // 週次（end=日曜）
-  // 週次（end=日曜）
-  static Future<Map<String, String>> ensureWeeklySaved(DateTime lastSunday) async {
-    final end   = DateTime(lastSunday.year, lastSunday.month, lastSunday.day);
-    final start = end.subtract(const Duration(days: 6));
-    final key   = DateFormat('yyyy/MM/dd').format(end);
+  static Future<AiHistoryGenerationResult> ensureWeeklySaved(DateTime end) =>
+      _ensurePeriodSaved(end, 'weekly');
 
-    // ① 先に「保存済み」を再利用
-    final saved = await CsvLoader.loadAiCommentForGeneration(date: key, type: 'weekly');
-    if (saved != null) {
-      return {'date': key, 'type': 'weekly', 'comment': saved['comment'] ?? ''};
-    }
+  static Future<AiHistoryGenerationResult> ensureMonthlySaved(DateTime end) =>
+      _ensurePeriodSaved(end, 'monthly');
 
-    // ② 生成許可の判定（許可外なら“生成しない”）
-    if (!_canCreateWeeklyFor(end, DateTime.now())) {
-      return {'date': key, 'type': 'weekly', 'comment': ''};
-    }
-
-    // ③ 週内に実データが無ければ生成せず空
-    final hasData = await _hasActualRowsInRange(start, end);
-    if (!hasData) {
-      return {'date': key, 'type': 'weekly', 'comment': ''};
-    }
-
-    // ④ 新規生成 → 生成できたら必ず保存（上書き）
-    final text = (await getPeriodComment(
-      startDate: start,
-      endDate: end,
-      type: 'weekly',
-    ))
-        .trim();
-
-    if (text.isNotEmpty) {
-      // ★ここで永続化（関数名はプロジェクトの実体に合わせてください）
-      await saveComment(date: key, type: 'weekly', text: text);
-
-    }
-
-    return {'date': key, 'type': 'weekly', 'comment': text};
+  static Future<AiHistoryGenerationResult> _ensurePeriodSaved(
+    DateTime date,
+    String type,
+  ) {
+    final end = asYMD(date);
+    final key = type == 'weekly'
+        ? end.subtract(Duration(days: end.weekday % 7))
+        : DateTime(end.year, end.month + 1, 0);
+    return _ensureLegacy(_fmt(key), type, () => _generatePeriodDraft(end, type));
   }
 
-
-
-
-
-// ==== ここから: AiCommentService に追加 ====
-
-// yyyy/MM/dd 文字列
-  static String _fmt(DateTime d) =>
-      '${d.year.toString().padLeft(4,'0')}/${d.month.toString().padLeft(2,'0')}/${d.day.toString().padLeft(2,'0')}';
-
-  /// 指定日の「日次AIコメント」を、
-  /// 1) 既に ai_comment_log.csv にあればそれを返す（生成しない）
-  /// 2) 無ければメインCSVからその日の行を exact に取り、AIで生成して保存してから返す
-  /// 3) メインCSVに当日の行が無い場合は何もしない（生成もしない／保存もしない）
-  // AiCommentService 内
-  // DAILY（1日だけ厳密生成）※既存の ensureDailySavedForDate があればそれを使う
-  static Future<Map<String, String>?> ensureDailySavedForDate(DateTime date) async {
-    String _fmt(DateTime d) =>
-        '${d.year.toString().padLeft(4,'0')}/${d.month.toString().padLeft(2,'0')}/${d.day.toString().padLeft(2,'0')}';
-
-    final target = _fmt(date);
-
-    final already = await CsvLoader.loadAiCommentForGeneration(date: target, type: 'daily');
-    if (already != null) return already.isEmpty ? null : already;
-
-    final matrix = await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv', readOnly: true);
-    final mainRow = CsvLoader.getRowByExactDate(matrix, date);
-    if (mainRow == null) return null;
-
-    // 入力が全く無い日はAIコメントを生成しない//9/6
-    if (!_rowHasAnyInput(mainRow)) {
-      return null;
+  static Future<AiHistoryDraftOutcome> _generatePeriodDraft(
+    DateTime end,
+    String type,
+  ) async {
+    final weekly = type == 'weekly';
+    final now = DateTime.now();
+    if (!(weekly ? _canCreateWeeklyFor(end, now) : _canCreateMonthlyFor(end, now))) {
+      return const AiHistoryDraftNotEligible();
     }
-
-    //final comment = await _buildDailyCommentFromMainRow(mainRow);
-
-    final memo = mainRow['memo'] ?? '';
-    final comment = await AiCommentService.getTodayComment(
-      memo: memo,
-      displayDate: date,
-    );
-    if (comment.trim().isEmpty || _isTransientAiErrorMessage(comment)) {
-      debugPrint(
-          '[ensureDailySavedForDate] AI unavailable -> skip save: $target');
-      return null;
+    final start = weekly
+        ? end.subtract(const Duration(days: 6))
+        : DateTime(end.year, end.month, 1);
+    if (!await _hasActualRowsInRange(start, end)) {
+      return const AiHistoryDraftNotEligible();
     }
-
-    final saved = await CsvLoader.appendAiCommentLog(
-      date: target, type: 'daily', comment: comment,
-      score: '', sleep: '', walk: '', gratitude1: '', gratitude2: '',
-      gratitude3: '', memo: '',
-    );
-    return saved ? {'date': target, 'type': 'daily', 'comment': comment} : null;
+    final result = await _requestPeriodResult(startDate: start, endDate: end, type: type);
+    return switch (result) {
+      AiCommunicationFailure() => AiHistoryDraftFailure(result),
+      AiCommunicationSuccess(:final comment) =>
+        AiHistoryDraft(comment.replaceAll(RegExp(r'\r\n|\r|\n'), ' ').trim()),
+    };
   }
 
+  static String _fmt(DateTime d) => DateFormat('yyyy/MM/dd').format(d);
+
+  static Future<AiHistoryGenerationResult> ensureDailySavedForDate(DateTime date) =>
+      _ensureDaily(date, requireInput: true);
+
+  static Future<AiHistoryGenerationResult> ensureDailySaved(DateTime date) =>
+      _ensureDaily(date);
+
+  static Future<AiHistoryGenerationResult> _ensureDaily(
+    DateTime date, {
+    bool requireInput = false,
+    Map<String, String>? row,
+  }) => _ensureLegacy(_fmt(date), 'daily', () async {
+    if (requireInput) {
+      final matrix = await CsvLoader.loadLatestCsvData(
+        'HappinessLevelDB1_v2.csv', readOnly: true,
+      );
+      row = CsvLoader.getRowByExactDate(matrix, date);
+    }
+    final source = row;
+    if ((requireInput && source == null) ||
+        (source != null && !_rowHasAnyInput(source))) {
+      return const AiHistoryDraftNotEligible();
+    }
+    final memo = requireInput
+        ? (source?['memo'] ?? '')
+        : await CsvLoader.loadMemoForDate(date, readOnly: true);
+    final result = await _requestDailyResult(memo: memo, displayDate: date);
+    return switch (result) {
+      AiCommunicationFailure() => AiHistoryDraftFailure(result),
+      AiCommunicationSuccess(:final comment) => AiHistoryDraft(
+        comment,
+        score: requireInput ? '' : await CsvLoader.loadHappinessScoreForDate(date, readOnly: true),
+        memo: requireInput ? '' : memo,
+      ),
+    };
+  });
+
+  static Future<AiHistoryGenerationResult> _ensureLegacy(
+    String date,
+    String type,
+    Future<AiHistoryDraftOutcome> Function() generate,
+  ) async {
+    final key = (date, type);
+    final pending = _ensureInFlight[key];
+    if (pending != null) return (await pending).forJoinedRequest();
+
+    final future = _generateAndAppend(date, type, generate);
+    _ensureInFlight[key] = future;
+    try {
+      return await future;
+    } finally {
+      _ensureInFlight.remove(key);
+    }
+  }
+
+  static Future<AiHistoryGenerationResult> _generateAndAppend(
+    String date, String type,
+    Future<AiHistoryDraftOutcome> Function() generate,
+  ) async {
+    Future<AiHistoryGenerationResult?> existing() async {
+      final row = await CsvLoader.loadAiCommentForGeneration(date: date, type: type);
+      if (row == null) return null;
+      if (row.isEmpty) {
+        return const AiHistoryGenerationResult(AiHistoryGenerationStatus.recoveryRequired);
+      }
+      return AiHistoryGenerationResult(
+        AiHistoryGenerationStatus.existing, comment: row['comment'] ?? '',
+      );
+    }
+
+    try {
+      final saved = await existing();
+      if (saved != null) return saved;
+    } on Exception {
+      return const AiHistoryGenerationResult(AiHistoryGenerationStatus.recoveryRequired);
+    } on StateError {
+      return const AiHistoryGenerationResult(AiHistoryGenerationStatus.recoveryRequired);
+    }
+
+    final AiHistoryDraftOutcome draft;
+    try {
+      draft = await generate();
+    } on Exception {
+      return const AiHistoryGenerationResult(AiHistoryGenerationStatus.generationUnavailable);
+    } on StateError {
+      return const AiHistoryGenerationResult(AiHistoryGenerationStatus.generationUnavailable);
+    }
+    if (draft is AiHistoryDraftFailure) {
+      return AiHistoryGenerationResult(
+        AiHistoryGenerationStatus.communicationFailed,
+        communicationFailure: draft.failure,
+      );
+    }
+    if (draft is! AiHistoryDraft) {
+      return const AiHistoryGenerationResult(AiHistoryGenerationStatus.notEligible);
+    }
+
+    final accepted = draft;
+    // Serialize legacy generated appends, keeping HTTP outside the queue.
+    final next = _appendTail.then((_) async {
+      try {
+        final added = await CsvLoader.appendAiCommentLog(
+          date: date, type: type, comment: accepted.comment,
+          score: accepted.score ?? '', sleep: '', walk: '', gratitude1: '',
+          gratitude2: '', gratitude3: '', memo: accepted.memo ?? '',
+        );
+        if (added) {
+          return AiHistoryGenerationResult(
+            AiHistoryGenerationStatus.committed,
+            comment: accepted.comment,
+            newlyCommitted: true,
+          );
+        }
+        return await existing() ?? const AiHistoryGenerationResult(
+          AiHistoryGenerationStatus.failedBeforeReplacement,
+        );
+      } on Exception {
+        return const AiHistoryGenerationResult(AiHistoryGenerationStatus.recoveryRequired);
+      } on StateError {
+        return const AiHistoryGenerationResult(AiHistoryGenerationStatus.recoveryRequired);
+      }
+    });
+    _appendTail = next.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return next;
+  }
 
   /// メインCSVの行（列名は日本語ヘッダ）から日次AIコメント本文を作る
   /// ※ ここは「一度だけAI生成」の入口に置き換えてOK。
@@ -753,86 +789,6 @@ static const _csvName = 'HappinessLevelDB1_v2.csv';
 
 
 
-
-
-// 月次（end=月末）
-// 月次：monthEndDay は「保存したい月の月末日」（例: 先月末）を渡す
-// 期間内に実データなし → comment=""（＝UI側で「表示なし」）
-  static Future<Map<String, String>> ensureMonthlySaved(DateTime monthEndDay) {
-    final end   = DateTime(monthEndDay.year, monthEndDay.month, monthEndDay.day);
-    final key   = DateFormat('yyyy/MM/dd').format(end);
-
-    final inFlight = _monthlyEnsureInFlight[key];
-    if (inFlight != null) return inFlight;
-
-    final future = _ensureMonthlySavedOnce(end, key);
-    _monthlyEnsureInFlight[key] = future;
-    return future;
-  }
-
-  static Future<Map<String, String>> _ensureMonthlySavedOnce(
-    DateTime end,
-    String key,
-  ) async {
-    try {
-      return await _ensureMonthlySavedUnlocked(end, key);
-    } finally {
-      _monthlyEnsureInFlight.remove(key);
-    }
-  }
-
-  static Future<Map<String, String>> _ensureMonthlySavedUnlocked(
-    DateTime end,
-    String key,
-  ) async {
-    final start = DateTime(end.year, end.month, 1);
-
-    // ① 保存済みがあれば最優先で返す
-    final saved = await CsvLoader.loadAiCommentForGeneration(date: key, type: 'monthly');
-    if (saved != null) {
-      return {'date': key, 'type': 'monthly', 'comment': saved['comment'] ?? ''};
-    }
-
-    // ② 生成許可を満たさなければ生成しない
-    if (!_canCreateMonthlyFor(end, DateTime.now())) {
-      return {'date': key, 'type': 'monthly', 'comment': ''};
-    }
-
-    // ③ その月に材料が無ければ空
-    final hasData = await _hasActualRowsInRange(start, end);
-    if (!hasData) {
-      return {'date': key, 'type': 'monthly', 'comment': ''};
-    }
-
-    // ④ 新規生成 → 生成できたら必ず保存（上書き）
-    final text = (await getPeriodComment(
-      startDate: start,
-      endDate: end,
-      type: 'monthly',
-    ))
-        .trim();
-
-    if (text.isEmpty || _isTransientAiErrorMessage(text)) {
-      return {'date': key, 'type': 'monthly', 'comment': ''};
-    }
-
-    // API待機中に別経路が保存していないか、永続化直前に再確認する。
-    final savedBeforeWrite = await CsvLoader.loadAiCommentForGeneration(date: key, type: 'monthly');
-    if (savedBeforeWrite != null) {
-      return {'date': key, 'type': 'monthly', 'comment': savedBeforeWrite['comment'] ?? ''};
-    }
-
-    await saveComment(date: key, type: 'monthly', text: text);
-
-    return {'date': key, 'type': 'monthly', 'comment': text};
-  }
-
-
-    static bool _isTransientAiErrorMessage(String text) {
-        final t = text.trim();
-        if (t.isEmpty) return true;
-        return t.startsWith('⚠') || t.contains('タイムアウト') || t.contains('通信');
-      }
 
 
 // フォールバック検知（1つだけ定義を残す）
@@ -883,15 +839,7 @@ static const _csvName = 'HappinessLevelDB1_v2.csv';
   }
 
 // === 日次のAIコメント生成（OpenAI使用）—ボリューム1.5倍 & 伴走トーン強化 ===
-  static Future<String> getTodayComment({
-    required DateTime displayDate,
-    required String memo,
-  }) async {
-    await LegacyDataBoundary.requireLegacy();
-    return _requestDailyComment(memo: memo, displayDate: displayDate);
-  }
-
-  static Future<String> _requestDailyComment({
+  static Future<AiCommunicationResult> _requestDailyResult({
     required DateTime displayDate,
     required String memo,
   }) async {
@@ -1096,68 +1044,35 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
     }
 
 
-    try {
-      final payload = {
-        'kind': 'daily',
-        'aiPolicyVersion': 2,
-        'date': ymdLabel,
-        'callName': callName,
-        'name': callName,
-        'prompt': prompt,
-        'languageCode':   effectiveLang, // ← ★これを追加
-        'metrics': {
-          'happiness': scoreStr,
-          'sleepQ': sleepQ,
-          'walkMin': walkMin,
-          'stretchMin': stretch,
-        },
-        'gratitudes': thanks.where((t) => t.trim().isNotEmpty).toList(),
-        'memo': memoStr,
-      };
+    final payload = {
+      'kind': 'daily',
+      'aiPolicyVersion': 2,
+      'date': ymdLabel,
+      'callName': callName,
+      'name': callName,
+      'prompt': prompt,
+      'languageCode':   effectiveLang, // ← ★これを追加
+      'metrics': {
+        'happiness': scoreStr,
+        'sleepQ': sleepQ,
+        'walkMin': walkMin,
+        'stretchMin': stretch,
+      },
+      'gratitudes': thanks.where((t) => t.trim().isNotEmpty).toList(),
+      'memo': memoStr,
+    };
 
-      http.Response res;
-      try {
-        res = await _postWithTimeout(
-          _aiEndpoint,
-          headers: {'Content-Type': 'application/json'},
-          body: payload,
-        );
-      } on TimeoutException {
-        debugPrint('[AI] Timeout (daily $ymdLabel)');
-        // ここでは「空文字を返してフォールバックに任せる」か、
-        // 直接メッセージを返すか、どちらでもOKです。
-        return '⚠️ 通信がタイムアウトしました。しばらくしてから、もう一度お試しください。';
-      } catch (e, st) {
-        debugPrint('[AI] post error (daily $ymdLabel): $e\n$st');
-        return '⚠️ 通信に問題が発生しました。少し時間をおいて再試行してください。';
-      }
-
-
-      if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
-        var text = (data['comment'] ?? data['text'] ?? '').toString().trim();
-
-        if (LOG_AI) {
-          debugPrint('[AI RESP][daily $ymdLabel] ${_clipForLog(text, max: 400)}');
-        }
-
-
-        if (text.isNotEmpty) {
-          try {
-            text = _enforceCallName(text, callName);
-          } catch (_) {}
-          // 日次は内容に応じた応答をそのまま返す。固定追伸・感謝・行動提案を補わない。
+    return AiCommunication.daily(
+      _aiEndpoint,
+      payload,
+      formatComment: (text) {
+        try {
+          return _enforceCallName(text, callName);
+        } catch (_) {
           return text;
         }
-      }
-    } catch (e, st) {
-      debugPrint('[AI] response error (daily $ymdLabel): $e');
-      debugPrintStack(stackTrace: st);
-    }
-
-    return effectiveLang == 'en'
-        ? '⚠️ Unable to get the AI comment right now. Please try again later.'
-        : '⚠️ AIコメントを取得できませんでした。時間をおいて、もう一度お試しください。';
+      },
+    );
   }
 
 
@@ -1168,93 +1083,7 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
   /// 日次コメント（表示日付キー）。保存済み優先、なければ生成→保存
   /// 戻り値: {'date','type','comment'}
   /// ───────────────────────────────────────────────
-  static Future<Map<String,String>> ensureDailySaved(DateTime date) async {
-    final key = DateFormat('yyyy/MM/dd').format(date);
-
-    try {
-      final saved = await CsvLoader.loadAiCommentForGeneration(date: key, type: 'daily');
-      if (saved != null) {
-        return {'date': key, 'type': 'daily', 'comment': saved['comment'] ?? ''};
-      }
-    } catch (_) {
-      return {'date': key, 'type': 'daily', 'comment': ''};
-    }
-
-    // 材料
-    final memo = await CsvLoader.loadMemoForDate(date, readOnly: true);
-
-    // ① OpenAI を使って生成（メモ・スコア等を反映）
-    String? generated;
-    try {
-      generated = await AiCommentService.getTodayComment(
-        memo: memo,
-        displayDate: date,
-      );
-      if (generated.trim().isEmpty) generated = null;
-    } catch (_) {
-      generated = null;
-    }
-        // ①-2) タイムアウト等の一時エラー文言は「保存しない」
-        // → 保存してしまうと「保存済み扱い」になり、以後タップしても再生成されない原因になる
-        if (generated != null && _isTransientAiErrorMessage(generated)) {
-          debugPrint('[ensureDailySaved] transient error -> skip save: $key');
-          return {'date': key, 'type': 'daily', 'comment': generated};
-        }
-
-
-    // ② API失敗時は固定フォールバックを保存しない
-    if (generated == null || generated.trim().isEmpty) {
-      const errorMessage =
-          '⚠️ AIコメントを取得できませんでした。時間をおいて、もう一度お試しください。';
-
-      debugPrint('[ensureDailySaved] AI unavailable -> skip save: $key');
-
-      return {
-        'date': key,
-        'type': 'daily',
-        'comment': errorMessage,
-      };
-    }
-
-    final added = await CsvLoader.appendAiCommentLog(
-
-      date: key,
-      type: 'daily',
-      comment: generated,
-      score: await CsvLoader.loadHappinessScoreForDate(date, readOnly: true),
-      sleep: '',
-      walk: '',
-      gratitude1: '',
-      gratitude2: '',
-      gratitude3: '',
-      memo: memo,
-    );
-    if (!added) {
-      final saved = await CsvLoader.loadAiCommentForGeneration(date: key, type: 'daily');
-      return {'date': key, 'type': 'daily', 'comment': saved?['comment'] ?? ''};
-    }
-    debugPrint('[ensureDailySaved] appended daily $key');
-
-    return {'date': key, 'type': 'daily', 'comment': generated};
-  }
-
-  /// OpenAI使用：今日のコメント（displayDate をキーとして保存）
-  static Future<String> getPeriodComment({
-    required DateTime startDate,
-    required DateTime endDate,
-    String type = 'weekly', // 'weekly' or 'monthly'
-  }) async {
-    final endDateStr = DateFormat('yyyy/MM/dd').format(endDate);
-
-    final saved = await CsvLoader.loadAiCommentForGeneration(date: endDateStr, type: type);
-    if (saved != null) return saved['comment'] ?? '';
-
-    return _requestPeriodComment(
-      startDate: startDate, endDate: endDate, type: type,
-    );
-  }
-
-  static Future<String> _requestPeriodComment({
+  static Future<AiCommunicationResult> _requestPeriodResult({
     required DateTime startDate,
     required DateTime endDate,
     required String type,
@@ -1494,8 +1323,9 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
 
 
 
-    try {
-      final res = await _postJsonWithRetry(_aiEndpoint, {
+    return AiCommunication.period(
+      _aiEndpoint,
+      {
         'kind': type, // 'weekly'|'monthly'
         'date': endDateStr,
         'callName': callName,
@@ -1509,35 +1339,14 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
         },
         'gratitude_cues': gratitudeCues,
         'memos': pickedMemos,
-      });
-
-
-      if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
-        var text = (data['comment'] ?? data['text'] ?? '').toString().trim();
-        if (text.isNotEmpty) {
-          try {
-            text = _enforceCallName(text, callName);
-          } catch (e, st) {
-            debugPrint('[enforceCallName] ignore: $e\n$st');
-          }
-          text = _ensureGratitudeMention(
-            text,
-            gratitudeCues,
-            lang: effectiveLang, // ← ここが必須
-          );
-
-          //text = _ensureGratitudeMention(text, gratitudeCues, lang: effectiveLang);
-          return text;
-        }
-      }
-    } catch (e, st) {
-      debugPrint('[getPeriodComment:$type] error: $e');
-      debugPrintStack(stackTrace: st);
-    }
-
-    // 失敗時は空を返す（呼び出し元が保存をスキップ or フォールバックを適用）
-    return '';
+      },
+      formatComment: (text) {
+        try {
+          text = _enforceCallName(text, callName);
+        } catch (_) {}
+        return _ensureGratitudeMention(text, gratitudeCues, lang: effectiveLang);
+      },
+    );
   }
 
 
@@ -1888,7 +1697,9 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
 // ============================
 
 
-static Future<int> backfillDailyMissing() async {
+static Future<int> backfillDailyMissing({
+  void Function(AiHistoryGenerationResult)? onResult,
+}) async {
 // メインCSVから全ての入力日を取得し、保存が無い日だけ daily を生成
 final csv = await CsvLoader.loadCsv('HappinessLevelDB1_v2.csv');
 final seen = <String>{};
@@ -1905,17 +1716,16 @@ dates.sort();
 
 var added = 0;
 for (final d in dates) {
-final key = DateFormat('yyyy/MM/dd').format(d);
-final saved = await CsvLoader.loadAiCommentForGeneration(date: key, type: 'daily');
-if (saved == null) {
 final res = await ensureDailySaved(d);
-if (!_isTransientAiErrorMessage(res['comment'] ?? '')) added++;
-}
+onResult?.call(res);
+if (res.newlyCommitted) added++;
 }
 return added;
 }
 
-static Future<int> backfillWeeklyMissing() async {
+static Future<int> backfillWeeklyMissing({
+  void Function(AiHistoryGenerationResult)? onResult,
+}) async {
 // メインCSVの期間に存在する「直近で過ぎた日曜」ごとに weekly を生成
 final csv = await CsvLoader.loadCsv('HappinessLevelDB1_v2.csv');
 DateTime? minD, maxD;
@@ -1949,16 +1759,15 @@ sundays.add(d);
 
 var added = 0;
 for (final s in sundays) {
-final key = DateFormat('yyyy/MM/dd').format(s);
-final saved = await CsvLoader.loadAiCommentForGeneration(date: key, type: 'weekly');
-if (saved == null) {
 final res = await ensureWeeklySaved(s);
-if ((res['comment'] ?? '').trim().isNotEmpty) added++;
-}
+onResult?.call(res);
+if (res.newlyCommitted) added++;
 }
 return added;
 }
-static Future<int> backfillMonthlyMissing() async {
+static Future<int> backfillMonthlyMissing({
+  void Function(AiHistoryGenerationResult)? onResult,
+}) async {
 // メインCSVの期間に存在する各「月末」について monthly を生成
 final csv = await CsvLoader.loadCsv('HappinessLevelDB1_v2.csv');
 DateTime? minD, maxD;
@@ -1981,13 +1790,9 @@ maxD = (maxD == null || d.isAfter(maxD!)) ? d : maxD;
 var added = 0;
 while (!cursor.isAfter(limit)) {
 final monthEnd = eom(cursor);
-final key = DateFormat('yyyy/MM/dd').format(monthEnd);
-
-final saved = await CsvLoader.loadAiCommentForGeneration(date: key, type: 'monthly');
-if (saved == null) {
 final res = await ensureMonthlySaved(monthEnd);
-if ((res['comment'] ?? '').trim().isNotEmpty) added++;
-}
+onResult?.call(res);
+if (res.newlyCommitted) added++;
 
 cursor = DateTime(cursor.year, cursor.month + 1, 1);
 }
@@ -2434,148 +2239,8 @@ return added;
       debugPrint('[AI] deleteHistoryForDates error: $e');
     }
   }
-// === 追加：JSON POST（タイムアウト＋リトライ） ===
-  static Future<http.Response> _postJsonWithRetry(
-      String url,
-      Map<String, dynamic> body, {
-        int retries = 2,
-        Duration timeout = const Duration(seconds: 12),
-      }) async {
-    http.Client? client;
-    Object? lastError;
-    StackTrace? lastStack;
-
-    for (int attempt = 0; attempt <= retries; attempt++) {
-      try {
-        client = http.Client();
-        final res = await client
-            .post(
-          Uri.parse(url),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode(body),
-        )
-            .timeout(timeout);
-        return res;
-      } catch (e, st) {
-        lastError = e;
-        lastStack = st;
-        debugPrint('[AI] POST retry #$attempt failed: $e');
-        if (attempt < retries) {
-          // backoff: 400ms, 800ms...
-          final backoff = Duration(milliseconds: 400 * (attempt + 1));
-          await Future.delayed(backoff);
-        }
-      } finally {
-        client?.close();
-      }
-    }
-    // すべて失敗
-    if (lastError != null) {
-      debugPrint('[AI] POST failed after retries: $lastError');
-      if (lastStack != null) debugPrintStack(stackTrace: lastStack);
-    }
-    // 疑似的に 599 を返す
-    return http.Response('', 599);
-  }
-  /// ai_comment_log.csv に、未保存の日付・種別だけを追加する。
-  // === saveComment: 週次/月次キーを正規化してから保存（この定義を1つだけ残す） ===
-  static Future<void> saveComment({
-    required String date,   // 'yyyy/MM/dd'
-    required String type,   // 'daily' | 'weekly' | 'monthly'
-    required String text,
-  }) async {
-    // 型を小文字に正規化
-    final t = _normType(type);
-
-    // 'yyyy/MM/dd' を DateTime へ（スラッシュ・ハイフン両対応）
-    DateTime _parseYmd(String s) {
-      final ss = s.replaceAll('/', '-'); // 例: 2025/09/07 → 2025-09-07
-      return DateTime.parse(ss);
-    }
-
-    // 週=その週の日曜キー、月=その月の月末キーに防御的に揃える
-    String key = date.trim();
-    try {
-      final d = _parseYmd(date);
-      if (t == 'weekly') {
-        final sun = DateTime(d.year, d.month, d.day)
-            .subtract(Duration(days: d.weekday % 7)); // Sun=0
-        key =
-        '${sun.year.toString().padLeft(4, '0')}/${sun.month.toString().padLeft(2, '0')}/${sun.day.toString().padLeft(2, '0')}';
-      } else if (t == 'monthly') {
-        final eom = DateTime(d.year, d.month + 1, 0);
-        key =
-        '${eom.year.toString().padLeft(4, '0')}/${eom.month.toString().padLeft(2, '0')}/${eom.day.toString().padLeft(2, '0')}';
-      }
-    } catch (_) {
-      // パースできない場合は渡された date をそのまま使う
-    }
-
-    // 実際の保存（CsvLoader の仕様に合わせて comment キーへ書く）
-    await CsvLoader.appendAiCommentLog(
-      date: key,
-      type: t,
-      comment: text.replaceAll('\r\n', ' ').replaceAll('\n', ' ').replaceAll('\r', ' ').trim(),
-      // 追加カラムは空でOK（将来の分析列に合わせやすい）
-      score: '',
-      sleep: '',
-      walk: '',
-      gratitude1: '',
-      gratitude2: '',
-      gratitude3: '',
-      memo: '',
-    );
-
-    debugPrint('[AI LOG] saved ($type) $date (${text.trim().length} chars)');
-
-    // 保存直後にキャッシュ無効化（存在すれば呼ぶ／無ければ無害）
-    try {
-      _invalidateCaches();
-    } catch (_) {}
-  }
-
-// === キャッシュ無効化フック（空実装でも可・プロジェクトに合わせて中身を追加） ===
-  static void _invalidateCaches() {
-    try {
-      // 例) CsvLoader 側にキャッシュがある場合:
-      // CsvLoader.invalidateAiCommentCaches();
-    } catch (_) {
-      // 何もしない
-    }
-  }
-
-  static Future<Map<String, String>?> ensureDailySavedFromRow({
+  static Future<AiHistoryGenerationResult> ensureDailySavedFromRow({
     required DateTime date,
     required Map<String, String> row,
-  }) async {
-    String _fmt(DateTime d) =>
-        '${d.year.toString().padLeft(4, '0')}/${d.month.toString().padLeft(2, '0')}/${d.day.toString().padLeft(2, '0')}';
-
-    final target = _fmt(date);
-
-    final already = await CsvLoader.loadAiCommentForGeneration(date: target, type: 'daily');
-    if (already != null) return already.isEmpty ? null : already;
-
-    // 入力が空なら生成しない
-    if (!_rowHasAnyInput(row)) {
-      return null;
-    }
-
-    // ✅ 生成入口は既存の高品質ルートに統一する
-    //    （AIパートナー画面と同じルート）
-    final rec = await ensureDailySaved(date);
-
-    final comment = (rec['comment'] ?? '').trim();
-    if (comment.isEmpty) {
-      return null;
-    }
-
-    return <String, String>{
-      'date': rec['date'] ?? target,
-      'type': (rec['type'] ?? 'daily').toString(),
-      'comment': comment,
-    };
-  }
-
-
+  }) => _ensureDaily(date, row: row);
 }

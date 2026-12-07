@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -16,6 +17,7 @@ import 'package:my_flutter_app_pro/screens/settings_screen.dart';
 import 'package:my_flutter_app_pro/screens/manual_input_view.dart';
 import 'package:my_flutter_app_pro/screens/one_day_view.dart';
 import 'package:my_flutter_app_pro/services/ai_comment_service.dart';
+import 'package:my_flutter_app_pro/services/ai_communication.dart';
 import 'package:my_flutter_app_pro/services/ai_history_generation_service.dart';
 import 'package:my_flutter_app_pro/services/ai_history_store.dart';
 import 'package:my_flutter_app_pro/services/managed_app_data.dart';
@@ -47,7 +49,7 @@ class _Fixture {
   late ManagedAppData data;
   File file(String name) => File('${directory.path}/$name');
 
-  Future<void> compose() async {
+  Future<void> compose({AiHistoryGenerate? generate}) async {
     data = await ManagedAppData.forTesting(
       directory: directory,
       markers: marker,
@@ -57,7 +59,9 @@ class _Fixture {
       shareCsv: (_) async {},
       generate: (key) async {
         calls.add(key);
-        return const AiHistoryDraft('synthetic generated');
+        return generate == null
+            ? const AiHistoryDraft('synthetic generated')
+            : generate(key);
       },
     );
   }
@@ -900,6 +904,125 @@ void main() {
         expect(daily.readAsBytesSync(), original);
         expect(daily.lastModifiedSync(), modified);
         expect(f.calls, isEmpty);
+      },
+    );
+  }
+
+  Widget inputApp(ManagedAppData data, String lang) => ManagedAppScope(
+    data: data,
+    child: MaterialApp(
+      locale: Locale(lang),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: const ManualInputView(csvData: null, selectedRow: null),
+    ),
+  );
+
+  for (final lang in ['ja', 'en']) {
+    for (final outcome in ['committed', 'blocked', 'unverified']) {
+      testWidgets(
+        'daily input explains AI failure only after daily commit in $lang, daily outcome=$outcome',
+        (tester) async {
+          final f = _Fixture();
+          await tester.runAsync(() async {
+            await f.compose(
+              generate:
+                  (_) async =>
+                      const AiHistoryDraftFailure(AiCommunicationTimeout()),
+            );
+            expect(await f.data.start(), isTrue);
+            await tester.pumpWidget(inputApp(f.data, lang));
+          });
+          final input = find.byType(ManualInputView);
+          final l10n = AppLocalizations.of(tester.element(input));
+          final dynamic state = tester.state(input);
+          state.selectedDate = DateTime(2024, 2, 1);
+          final daily = f.file(DailyAiDeletionService.dailyFile);
+          if (outcome == 'blocked') {
+            f
+                .file(DailyAiDeletionService.markerFile)
+                .writeAsStringSync('synthetic unmatched marker');
+          } else if (outcome == 'unverified') {
+            daily.writeAsStringSync('synthetic unreadable CSV');
+          }
+          final before = daily.readAsBytesSync();
+          await tester.runAsync(() async {
+            await state.saveEntry();
+          });
+          final notice = find.text(
+            '${l10n.aiResultTimeout}\n${l10n.aiResultDailyRecordSaved}',
+          );
+          if (outcome != 'committed') {
+            await pumpUntilVisible(
+              tester,
+              find.text(l10n.reflectionSearchLoadFailedBody),
+            );
+            expect(notice, findsNothing);
+            expect(f.calls, isEmpty);
+            expect(input, findsOneWidget);
+            expect(daily.readAsBytesSync(), before);
+          } else {
+            await pumpUntilVisible(tester, notice);
+            await pumpUntilVisible(tester, find.byType(OneDayView));
+            expect(f.calls, [(date: '2024/02/01', type: 'daily')]);
+            expect(
+              (await tester.runAsync(f.data.loadDaily))!.last.first,
+              '2024/02/01',
+            );
+            final graph = tester.widget<OneDayView>(find.byType(OneDayView));
+            expect(graph.initialAiDailyText, isEmpty);
+            final view = await tester.runAsync(f.data.reader.read);
+            expect(view!.savedComment('2024/02/01', 'daily'), isNull);
+          }
+        },
+      );
+    }
+  }
+
+  for (final changeScope in [false, true]) {
+    testWidgets(
+      'a delayed AI failure does not surface after ${changeScope ? 'scope change' : 'input closes'}',
+      (tester) async {
+        final old = _Fixture();
+        final next = _Fixture();
+        final entered = Completer<void>.sync();
+        final release = Completer<void>.sync();
+        await tester.runAsync(() async {
+          await old.compose(
+            generate: (_) async {
+              entered.complete();
+              await release.future;
+              return const AiHistoryDraftFailure(AiCommunicationTimeout());
+            },
+          );
+          await next.compose();
+          expect(await old.data.start(), isTrue);
+          expect(await next.data.start(), isTrue);
+          await tester.pumpWidget(inputApp(old.data, 'en'));
+        });
+        final dynamic state = tester.state(find.byType(ManualInputView));
+        state.selectedDate = DateTime(2024, 2, 1);
+        late Future<void> save;
+        await tester.runAsync(() async {
+          save = state.saveEntry() as Future<void>;
+          await entered.future.timeout(const Duration(seconds: 5));
+        });
+        await tester.pumpWidget(
+          changeScope ? inputApp(next.data, 'en') : const SizedBox.shrink(),
+        );
+        await tester.runAsync(() async {
+          release.complete();
+          await save.timeout(const Duration(seconds: 5));
+        });
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byType(SnackBar), findsNothing);
+        expect(find.byType(OneDayView), findsNothing);
+        expect(
+          (await tester.runAsync(old.data.loadDaily))!.last.first,
+          '2024/02/01',
+        );
+        expect(next.calls, isEmpty);
       },
     );
   }

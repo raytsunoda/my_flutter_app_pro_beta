@@ -1,3 +1,6 @@
+import '../gen_l10n/app_localizations.dart';
+import '../l10n/ai_result_message.dart';
+import '../services/ai_history_generation_service.dart';
 import '../services/managed_app_data.dart';
 import 'package:flutter/material.dart';
 import '../services/ai_comment_service.dart';
@@ -77,6 +80,14 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
     }
   }
 
+  void _showResultNotice(AiHistoryGenerationResult? result) {
+    if (!_isCurrent) return;
+    final notice = aiResultMessage(AppLocalizations.of(context), result);
+    if (notice != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(notice)));
+    }
+  }
+
   Future<void> _ensureMonthlyForVisibleTab() async {
     if (!_isCurrent) return;
     if (_tab.index != 2 || _monthlyEnsureRequestedForVisit) {
@@ -86,11 +97,13 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
       final data = ManagedAppScope.of(context);
       if (data == null) return;
       _monthlyEnsureRequestedForVisit = true;
-      await data.withGeneration(
+      final result = await data.withGeneration(
           (service) => service.ensurePreviousMonth(data.now()),
           canStart: () => _isCurrent,
         );
-      if (_isCurrent) await _reloadAllFromLog();
+      if (!_isCurrent) return;
+      _showResultNotice(result);
+      await _reloadAllFromLog();
       return;
     }
     if (!PurchaseService.I.isProEffective) return;
@@ -102,7 +115,9 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
     try {
       final result =
           await AiCommentService.ensureMonthlySaved(previousMonthEnd);
-      if (!_isCurrent || (result['comment'] ?? '').trim().isEmpty) return;
+      if (!_isCurrent) return;
+      _showResultNotice(result);
+      if (!result.isSaved) return;
 
       final monthly = await AiCommentService.loadMonthlyHistoryStrict();
       if (!_isCurrent) return;
@@ -218,11 +233,12 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
     if (reader != null) {
       final data = ManagedAppScope.of(context);
       if (generateWeekly && data != null) {
-        await data.withGeneration(
+        final result = await data.withGeneration(
           (service) => service.ensureWeekly(data.now()),
           canStart: () => _isCurrent,
         );
         if (!_isCurrent) return;
+        _showResultNotice(result);
       }
       await _reloadManagedHistory(reader);
       return;
@@ -239,7 +255,8 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
         final back = localMidnight.weekday % 7; // Sun=0
         return localMidnight.subtract(Duration(days: back));
       }
-    await AiCommentService.ensureWeeklySaved(prevOrSameSunday(DateTime.now()));
+    final result = await AiCommentService.ensureWeeklySaved(prevOrSameSunday(DateTime.now()));
+    if (generateWeekly) _showResultNotice(result);
 
 
     } catch (e) {
@@ -349,6 +366,25 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
 
     setState(() => _isLoading = true);
     int added = 0;
+    AiHistoryGenerationResult? failure;
+    AiHistoryGenerationResult? cleanup;
+    void observe(AiHistoryGenerationResult result) {
+      switch (result.status) {
+        case AiHistoryGenerationStatus.communicationFailed:
+        case AiHistoryGenerationStatus.generationUnavailable:
+        case AiHistoryGenerationStatus.failedBeforeReplacement:
+          failure ??= result;
+        case AiHistoryGenerationStatus.responseUnknown:
+        case AiHistoryGenerationStatus.recoveryRequired:
+          // A batch with an unverified save should not invite a blind retry.
+          failure = result;
+        case AiHistoryGenerationStatus.committedPendingCleanup:
+          cleanup ??= result;
+        default:
+          break;
+      }
+    }
+
     if (managed != null) {
       final rows = await managed.loadDaily();
       if (!_isCurrent) return;
@@ -357,15 +393,17 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
         type,
         aiHistoryBackfillDates(rows, type),
         canStart: () => _isCurrent,
+        onResult: observe,
       );
     } else if (idx == 0) {
-      added = await AiCommentService.backfillDailyMissing();
+      added = await AiCommentService.backfillDailyMissing(onResult: observe);
     } else if (idx == 1) {
-      added = await AiCommentService.backfillWeeklyMissing();
+      added = await AiCommentService.backfillWeeklyMissing(onResult: observe);
     } else {
-      added = await AiCommentService.backfillMonthlyMissing();
+      added = await AiCommentService.backfillMonthlyMissing(onResult: observe);
     }
 
+    if (!_isCurrent) return;
     await _reloadAllFromLog();
     if (!_isCurrent) return;
     final doneMessage = idx == 0
@@ -374,8 +412,14 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
         ? '${s.tabWeekly}${s.backfillDoneSuffix(added)}'
         : '${s.tabMonthly}${s.backfillDoneSuffix(added)}';
 
+    final l10n = AppLocalizations.of(context);
+    final message = [
+      doneMessage,
+      aiResultMessage(l10n, failure),
+      aiResultMessage(l10n, cleanup),
+    ].whereType<String>().join('\n');
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(doneMessage)),
+      SnackBar(content: Text(message)),
     );
   }
 
@@ -566,7 +610,7 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : widget.aiHistoryReader != null && _managedUnavailable
-              ? Center(child: Text(s.aiCommentError))
+              ? Center(child: Text(AppLocalizations.of(context).aiResultSaveUnverified))
               : TabBarView(
         controller: _tab,
         children: [

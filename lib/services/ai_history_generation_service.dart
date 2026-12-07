@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:intl/intl.dart';
 
+import 'ai_communication.dart';
 import 'ai_history_store.dart';
 
 enum AiHistoryGenerationStatus {
@@ -13,25 +14,54 @@ enum AiHistoryGenerationStatus {
   responseUnknown,
   notEligible,
   generationUnavailable,
+  communicationFailed,
 }
 
 final class AiHistoryGenerationResult {
   const AiHistoryGenerationResult(
     this.status, {
     this.comment,
+    this.communicationFailure,
     this.newlyCommitted = false,
   });
 
   final AiHistoryGenerationStatus status;
   final String? comment;
+  final AiCommunicationFailure? communicationFailure;
+
+  bool get isSaved =>
+      comment != null &&
+      switch (status) {
+        AiHistoryGenerationStatus.existing ||
+        AiHistoryGenerationStatus.committed ||
+        AiHistoryGenerationStatus.committedPendingCleanup => true,
+        _ => false,
+      };
   final bool newlyCommitted;
 
-  AiHistoryGenerationResult _forJoinedRequest() =>
-      AiHistoryGenerationResult(status, comment: comment);
+  AiHistoryGenerationResult forJoinedRequest() => AiHistoryGenerationResult(
+    status,
+    comment: comment,
+    communicationFailure: communicationFailure,
+  );
+}
+
+sealed class AiHistoryDraftOutcome {
+  const AiHistoryDraftOutcome();
+}
+
+final class AiHistoryDraftFailure extends AiHistoryDraftOutcome {
+  const AiHistoryDraftFailure(this.failure);
+
+  final AiCommunicationFailure failure;
+}
+
+final class AiHistoryDraftNotEligible extends AiHistoryDraftOutcome {
+  const AiHistoryDraftNotEligible();
 }
 
 /// An accepted generated comment, with optional data for the existing AI CSV.
-final class AiHistoryDraft {
+final class AiHistoryDraft extends AiHistoryDraftOutcome {
   const AiHistoryDraft(this.comment, {this.score, this.memo});
 
   final String comment;
@@ -39,7 +69,8 @@ final class AiHistoryDraft {
   final String? memo;
 }
 
-typedef AiHistoryGenerate = Future<AiHistoryDraft?> Function(AiHistoryKey key);
+typedef AiHistoryGenerate =
+    Future<AiHistoryDraftOutcome?> Function(AiHistoryKey key);
 
 /// Inactive until explicitly constructed with a dedicated managed history area.
 /// The root isolate owns generation, and the Writer owns all file mutations.
@@ -117,7 +148,11 @@ final class AiHistoryGenerationService {
   Future<AiHistoryGenerationResult> ensurePreviousMonth(DateTime now) =>
       ensureMonthly(DateTime(now.year, now.month, 0));
 
-  Future<int> backfill(String type, Iterable<DateTime> dates) async {
+  Future<int> backfill(
+    String type,
+    Iterable<DateTime> dates, {
+    void Function(AiHistoryGenerationResult)? onResult,
+  }) async {
     final ensure = switch (type) {
       'daily' => ensureDaily,
       'weekly' => ensureWeekly,
@@ -128,6 +163,7 @@ final class AiHistoryGenerationService {
     for (final date in dates) {
       final result = await ensure(date);
       if (result.newlyCommitted) added++;
+      onResult?.call(result);
       if (result.status == AiHistoryGenerationStatus.recoveryRequired ||
           result.status == AiHistoryGenerationStatus.responseUnknown ||
           result.status == AiHistoryGenerationStatus.committedPendingCleanup) {
@@ -159,7 +195,7 @@ final class AiHistoryGenerationService {
     final key = (date: date, type: type);
     final area = _area!;
     final inFlight = area.inFlight[key];
-    if (inFlight != null) return (await inFlight)._forJoinedRequest();
+    if (inFlight != null) return (await inFlight).forJoinedRequest();
     final operation = _ensureOnce(area, key);
     area.inFlight[key] = operation;
     try {
@@ -201,7 +237,7 @@ final class AiHistoryGenerationService {
       if (ticket == null) return _recheck(key);
 
       // The Writer has released the queue before this callback is invoked.
-      final AiHistoryDraft? draft;
+      final AiHistoryDraftOutcome? draft;
       try {
         draft = await _generate(key);
       } on Exception {
@@ -209,7 +245,18 @@ final class AiHistoryGenerationService {
           AiHistoryGenerationStatus.generationUnavailable,
         );
       }
-      if (draft == null || draft.comment.trim().isEmpty) {
+      if (draft is AiHistoryDraftFailure) {
+        return AiHistoryGenerationResult(
+          AiHistoryGenerationStatus.communicationFailed,
+          communicationFailure: draft.failure,
+        );
+      }
+      if (draft is AiHistoryDraftNotEligible) {
+        return const AiHistoryGenerationResult(
+          AiHistoryGenerationStatus.notEligible,
+        );
+      }
+      if (draft is! AiHistoryDraft || draft.comment.trim().isEmpty) {
         return const AiHistoryGenerationResult(
           AiHistoryGenerationStatus.generationUnavailable,
         );

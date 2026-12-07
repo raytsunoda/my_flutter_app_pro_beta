@@ -164,10 +164,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         final previousMonthEnd = DateTime(now.year, now.month, 0);
         unawaited(
           AiCommentService.ensureMonthlySaved(previousMonthEnd).then((result) {
-            final saved = (result['comment'] ?? '').trim().isNotEmpty;
+            final saved = result.isSaved;
             debugPrint(
               '[boot] previous monthly ensure '
-              'date=${result['date']} saved=$saved',
+              'saved=$saved',
             );
           }).catchError((Object error, StackTrace stackTrace) {
             debugPrint('[boot] previous monthly ensure failed: $error');

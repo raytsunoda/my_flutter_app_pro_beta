@@ -33,7 +33,6 @@ import 'package:in_app_purchase_platform_interface/in_app_purchase_platform_inte
 
 import 'package:flutter/services.dart';
 import 'package:my_flutter_app_pro/screens/ai_partner_screen.dart';
-import 'package:my_flutter_app_pro/l10n/strings.dart';
 import 'package:my_flutter_app_pro/screens/ai_comment_history_screen.dart';
 import 'package:my_flutter_app_pro/screens/one_day_view.dart';
 import 'package:my_flutter_app_pro/screens/reflection_search_screen.dart';
@@ -571,11 +570,7 @@ void main() {
           } else {
             await pumpUntilVisible(
               tester,
-              find.text(
-                S
-                    .of(tester.element(find.byType(AiCommentHistoryScreen)))
-                    .aiCommentError,
-              ),
+              find.text(l10n.aiResultSaveUnverified),
             );
           }
           if (mode == 'resolved' && page is OneDayView) {

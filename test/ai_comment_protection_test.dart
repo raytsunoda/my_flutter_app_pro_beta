@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:io';
 
@@ -10,6 +12,9 @@ import 'package:my_flutter_app_pro/gen_l10n/app_localizations.dart';
 import 'package:my_flutter_app_pro/screens/developer_tools_screen.dart';
 import 'package:my_flutter_app_pro/screens/settings_screen.dart';
 import 'package:my_flutter_app_pro/services/ai_comment_service.dart';
+import 'package:my_flutter_app_pro/services/ai_communication.dart';
+import 'package:my_flutter_app_pro/services/ai_history_generation_service.dart';
+import 'package:my_flutter_app_pro/services/ai_history_store.dart';
 import 'package:my_flutter_app_pro/utils/csv_loader.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -102,11 +107,11 @@ void main() {
           ]) {
             final date = DateTime(2023, 2, day);
             final saved = await AiCommentService.ensureDailySaved(date);
-            expect(saved['comment'], expected);
+            expect(saved.status, AiHistoryGenerationStatus.existing);
+            expect(saved.newlyCommitted, isFalse);
+            expect(saved.comment, expected);
             expect(
-              (await AiCommentService.ensureDailySavedForDate(
-                date,
-              ))?['comment'],
+              (await AiCommentService.ensureDailySavedForDate(date)).comment,
               expected,
             );
           }
@@ -123,13 +128,13 @@ void main() {
           expect(
             (await AiCommentService.ensureWeeklySaved(
               DateTime(2023, 2, 5),
-            ))['comment'],
+            )).comment,
             '',
           );
           expect(
             (await AiCommentService.ensureMonthlySaved(
               DateTime(2023, 2, 28),
-            ))['comment'],
+            )).comment,
             '',
           );
           final viewed = await AiCommentService.loadDailyHistoryStrict();
@@ -152,10 +157,10 @@ void main() {
         () => _withFake(() async {
           final date = DateTime(2023, 2, 7);
           final saved = await AiCommentService.ensureDailySaved(date);
-          expect(saved['comment'], contains('A synthetic reflection.'));
+          expect(saved.comment, contains('A synthetic reflection.'));
           expect(
-            (await AiCommentService.ensureDailySaved(date))['comment'],
-            saved['comment'],
+            (await AiCommentService.ensureDailySaved(date)).comment,
+            saved.comment,
           );
           expect(
             (await CsvLoader.loadAiCommentForGeneration(
@@ -283,6 +288,13 @@ class _FaultFile implements File {
   Directory get parent => delegate.parent;
 
   @override
+  Future<bool> exists() => delegate.exists();
+
+  @override
+  Future<String> readAsString({Encoding encoding = utf8}) =>
+      delegate.readAsString(encoding: encoding);
+
+  @override
   Future<Uint8List> readAsBytes() async {
     reads++;
     if (fault == _Fault.read && watched) {
@@ -380,7 +392,7 @@ void _reviewRegressions() {
             expect(
               (await AiCommentService.ensureDailySaved(
                 DateTime(2023, 2, 7),
-              ))['comment'],
+              )).comment,
               'backup-only comment',
             );
             expect(await _appendMissing(), isFalse);
@@ -408,14 +420,14 @@ void _reviewRegressions() {
           expect(
             (await AiCommentService.ensureDailySaved(
               DateTime(2023, 2, 7),
-            ))['comment'],
-            '',
+            )).status,
+            AiHistoryGenerationStatus.recoveryRequired,
           );
           expect(
-            await AiCommentService.ensureDailySavedForDate(
+            (await AiCommentService.ensureDailySavedForDate(
               DateTime(2023, 2, 7),
-            ),
-            isNull,
+            )).status,
+            AiHistoryGenerationStatus.recoveryRequired,
           );
           expect(await _appendMissing(), isFalse);
         }, expectedRequests: 0),
@@ -437,8 +449,8 @@ void _reviewRegressions() {
             expect(
               (await AiCommentService.ensureDailySaved(
                 DateTime(2023, 2, 7),
-              ))['comment'],
-              '',
+              )).status,
+              AiHistoryGenerationStatus.recoveryRequired,
             );
             expect(await _appendMissing(), isFalse);
           }
@@ -559,7 +571,7 @@ void _reviewRegressions() {
           final result = await AiCommentService.ensureDailySaved(
             DateTime(2023, 2, 7),
           );
-          expect(result['comment'], contains('A synthetic reflection.'));
+          expect(result.comment, contains('A synthetic reflection.'));
         }, expectedRequests: 1),
       );
       final after = _snapshot(dir);
@@ -572,6 +584,8 @@ void _reviewRegressions() {
       }
     },
   );
+
+  _typedSaveRegressions();
 
   for (final kind in ['daily', 'weekly', 'monthly']) {
     testWidgets(
@@ -613,4 +627,221 @@ void _reviewRegressions() {
       },
     );
   }
+}
+
+final class _TypedSaveMarkers implements AiHistoryMarkerStore {
+  AiHistoryMarker? marker;
+
+  @override
+  Future<AiHistoryMarker?> read() async => marker;
+
+  @override
+  Future<void> write(AiHistoryMarker value) async => marker = value;
+}
+
+void _typedSaveRegressions() {
+  const synthetic = '⚠ 通信、タイムアウト、エラーについての合成コメント';
+  http.Response success() => http.Response(
+    jsonEncode({'comment': synthetic}),
+    200,
+    headers: {'content-type': 'application/json; charset=utf-8'},
+  );
+
+  for (final managed in [false, true]) {
+    for (final kind in ['daily', 'weekly', 'monthly']) {
+      testWidgets(
+        'typed $kind success persists normal warning words managed=$managed',
+        (tester) async {
+          final dir = _fixtures(tester, trueGap: true);
+          // Remove the existing empty monthly entry so February is a true gap.
+          final history = _history
+              .split('\r\n')
+              .where((line) => !line.startsWith('2023/02/28,monthly,'))
+              .join('\r\n');
+          for (final name in [_historyName, _backupName, _previousName]) {
+            _put(dir, name, history);
+          }
+          final historyDir = managed ? reflectionTestDirectory() : dir;
+          final writer = AiHistoryWriter(
+            AiHistoryStore(historyDir),
+            _TypedSaveMarkers(),
+          );
+          final service = AiCommentService.prepareManagedHistory(writer);
+          final date = DateTime(2023, 2, switch (kind) {
+            'daily' => 7,
+            'weekly' => 12,
+            _ => 28,
+          });
+          final key = '2023/02/${date.day.toString().padLeft(2, '0')}';
+          Future<AiHistoryGenerationResult> ensure() => switch ((
+            managed,
+            kind,
+          )) {
+            (true, 'daily') => service.ensureDaily(date),
+            (true, 'weekly') => service.ensureWeekly(date),
+            (true, _) => service.ensureMonthly(date),
+            (false, 'daily') => AiCommentService.ensureDailySaved(date),
+            (false, 'weekly') => AiCommentService.ensureWeeklySaved(date),
+            (false, _) => AiCommentService.ensureMonthlySaved(date),
+          };
+
+          await tester.runAsync(
+            () => _withFake(
+              () async {
+                final results = await Future.wait([ensure(), ensure()]);
+                expect(
+                  results.where((result) => result.newlyCommitted),
+                  hasLength(1),
+                );
+                expect(results.every((result) => result.isSaved), isTrue);
+                final again = await ensure();
+                expect(again.status, AiHistoryGenerationStatus.existing);
+                expect(again.newlyCommitted, isFalse);
+                expect(again.comment, contains(synthetic));
+                final persisted =
+                    File('${historyDir.path}/$_historyName').readAsStringSync();
+                expect(
+                  RegExp('$key,$kind,').allMatches(persisted),
+                  hasLength(1),
+                );
+                expect(persisted, contains(synthetic));
+              },
+              expectedRequests: 1,
+              response: success,
+            ),
+          );
+        },
+      );
+    }
+  }
+
+  for (final (label, response, failure)
+      in <(String, http.Response Function(), Matcher)>[
+        (
+          'JSON 504',
+          () => http.Response('{"error":"upstream_timeout"}', 504),
+          isA<AiCommunicationHttpError>().having(
+            (e) => e.statusCode,
+            'status',
+            504,
+          ),
+        ),
+        (
+          'non-JSON 504',
+          () => http.Response('<html>synthetic</html>', 504),
+          isA<AiCommunicationHttpError>().having(
+            (e) => e.statusCode,
+            'status',
+            504,
+          ),
+        ),
+        (
+          'network',
+          () => throw http.ClientException('synthetic'),
+          isA<AiCommunicationNetworkError>(),
+        ),
+        (
+          'timeout',
+          () => throw TimeoutException('synthetic'),
+          isA<AiCommunicationTimeout>(),
+        ),
+        (
+          'invalid',
+          () => http.Response('{"comment":false}', 200),
+          isA<AiCommunicationInvalidResponse>(),
+        ),
+        (
+          'empty',
+          () => http.Response('{"comment":"  "}', 200),
+          isA<AiCommunicationEmptyComment>(),
+        ),
+      ]) {
+    testWidgets('$label leaves legacy and managed history unchanged', (
+      tester,
+    ) async {
+      final dir = _fixtures(tester, trueGap: true);
+      final managedDir = reflectionTestDirectory();
+      final service = AiCommentService.prepareManagedHistory(
+        AiHistoryWriter(AiHistoryStore(managedDir), _TypedSaveMarkers()),
+      );
+      final before = _snapshot(dir);
+      await tester.runAsync(
+        () => _withFake(
+          () async {
+            await service.start();
+            final managedBefore = _snapshot(managedDir);
+            for (final ensure in [
+              AiCommentService.ensureDailySaved,
+              service.ensureDaily,
+            ]) {
+              final result = await ensure(DateTime(2023, 2, 7));
+              expect(
+                result.status,
+                AiHistoryGenerationStatus.communicationFailed,
+              );
+              expect(result.communicationFailure, failure);
+              expect(result.comment, isNull);
+              expect(result.newlyCommitted, isFalse);
+            }
+            expect(_snapshot(managedDir), managedBefore);
+          },
+          expectedRequests: 2,
+          response: response,
+        ),
+      );
+      expect(_snapshot(dir), before);
+    });
+  }
+
+  testWidgets('backfill counts confirmed saves once in both history paths', (
+    tester,
+  ) async {
+    _fixtures(tester, trueGap: true);
+    final managedDir = reflectionTestDirectory();
+    final service = AiCommentService.prepareManagedHistory(
+      AiHistoryWriter(AiHistoryStore(managedDir), _TypedSaveMarkers()),
+    );
+    final date = DateTime(2023, 2, 7);
+    await tester.runAsync(
+      () => _withFake(
+        () async {
+          expect(await AiCommentService.backfillDailyMissing(), 1);
+          expect(await AiCommentService.backfillDailyMissing(), 0);
+          expect(await service.backfill('daily', [date, date]), 1);
+          expect(await service.backfill('daily', [date]), 0);
+        },
+        expectedRequests: 2,
+        response: success,
+      ),
+    );
+  });
+
+  testWidgets(
+    'legacy failed append exposes no saved text and adds zero to backfill',
+    (tester) async {
+      final dir = _fixtures(tester, trueGap: true);
+      final before = _snapshot(dir);
+      await tester.runAsync(
+        () => _withFake(
+          () async {
+            await _withFault(dir, _Fault.rename, () async {
+              final result = await AiCommentService.ensureDailySaved(
+                DateTime(2023, 2, 7),
+              );
+              expect(
+                result.status,
+                AiHistoryGenerationStatus.failedBeforeReplacement,
+              );
+              expect(result.comment, isNull);
+              expect(result.newlyCommitted, isFalse);
+              expect(await AiCommentService.backfillDailyMissing(), 0);
+            });
+          },
+          expectedRequests: 2,
+          response: success,
+        ),
+      );
+      expect(_snapshot(dir), before);
+    },
+  );
 }

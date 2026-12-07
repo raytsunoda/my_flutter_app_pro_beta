@@ -1,3 +1,4 @@
+import '../l10n/ai_result_message.dart';
 import '../services/managed_app_data.dart';
 import '../services/ai_history_store.dart';
 import '../services/ai_history_generation_service.dart';
@@ -226,7 +227,14 @@ class _ManualInputViewState extends State<ManualInputView> {
     // ② 読み込み & 列数補正
     // ──────────────────────────────
     if (file == null) {
-      if (version == null) throw const FormatException('Daily records unavailable');
+      if (version == null) {
+        if (mounted && ManagedAppScope.stillCurrent(context, managed)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(t.reflectionSearchLoadFailedBody)),
+          );
+        }
+        return;
+      }
       csvData = List<List<dynamic>>.of(ManagedAppData.decodeDaily(version.bytes));
     } else {
       final content = await file.readAsString();
@@ -416,7 +424,11 @@ class _ManualInputViewState extends State<ManualInputView> {
         expected: version,
       );
       if (!outcome.committed) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t.reflectionSearchLoadFailedBody)));
+        if (mounted && ManagedAppScope.stillCurrent(context, managed)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(t.reflectionSearchLoadFailedBody)),
+          );
+        }
         return;
       }
     } else {
@@ -424,50 +436,39 @@ class _ManualInputViewState extends State<ManualInputView> {
     }
 
 // 正式保存に成功したので、この日の下書きを削除
-      await _clearDraft();
+    if (!mounted || !ManagedAppScope.stillCurrent(context, managed)) return;
+    await _clearDraft();
 
-      if (!mounted) return;
+    if (!mounted || !ManagedAppScope.stillCurrent(context, managed)) return;
 
     String initialAiDailyText = '';
-
+    AiHistoryGenerationResult? aiResult;
     try {
       final savedDate = DateFormat('yyyy/MM/dd').parseStrict(formattedDate);
-
-      debugPrint('[AI save] formattedDate=$formattedDate');
-
-      if (managed != null) {
-        final result = await managed.withGeneration((service) => service.afterDailyEntrySaved(savedDate));
-        if (mounted && result?.status == AiHistoryGenerationStatus.committedPendingCleanup) {
-          final ja = Localizations.localeOf(context).languageCode == 'ja';
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ja
-              ? 'AIコメントは保存済みです。履歴の後処理が残っています。'
-              : 'The AI comment was saved. History cleanup is pending.')));
-        }
-      } else {
-      // 保存直後も、AIパートナー画面と同じ高品質ルートを使う
-      final rec = await AiCommentService.ensureDailySaved(savedDate);
-
-      debugPrint('[AI save] rec=$rec');
-
-      initialAiDailyText = (rec['comment'] ?? '').trim();
-
-      if (initialAiDailyText.isEmpty) {
-        final saved = await AiCommentService.getSavedComment(
-          date: formattedDate,
-          type: 'daily',
-        );
-        debugPrint('[AI save] saved after ensure=$saved');
-        initialAiDailyText = (saved ?? '').trim();
-      }
-
-      debugPrint('[AI save] initialAiDailyText=$initialAiDailyText');
-      }
-    } catch (e, st) {
-      debugPrint('[AI save] ERROR=$e');
-      debugPrint('[AI save] STACK=$st');
+      aiResult = managed == null
+          ? await AiCommentService.ensureDailySaved(savedDate)
+          : await managed.withGeneration(
+              (service) => service.afterDailyEntrySaved(savedDate),
+              canStart: () =>
+                  mounted && ManagedAppScope.stillCurrent(context, managed),
+            );
+    } catch (_) {
+      aiResult = const AiHistoryGenerationResult(
+        AiHistoryGenerationStatus.generationUnavailable,
+      );
     }
 
-    if (!mounted) return;
+    if (!mounted || !ManagedAppScope.stillCurrent(context, managed)) return;
+    if (managed == null && aiResult?.isSaved == true) {
+      initialAiDailyText = aiResult?.comment?.trim() ?? '';
+    }
+    final notice = aiResultMessage(
+      AppLocalizations.of(context), aiResult, dailyRecordCommitted: true,
+    );
+    if (notice != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(notice)));
+    }
+
     final updatedCsv = csvData;
 
     // ▼▼▼ ここから差し替え：OneDayView に渡す Map を “渡す一覧から日付で引き直す” ▼▼▼
