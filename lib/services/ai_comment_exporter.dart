@@ -22,7 +22,8 @@ class AiCommentExporter {
     if (resolved.blocked) return;
     managed = scope ?? managed;
     reader = resolved.value ?? managed?.reader;
-    if (managed != null && !identical(reader, managed.reader)) return;
+    if ((managed != null && !identical(reader, managed.reader)) ||
+        (reader != null && managed == null)) return;
     try {
       final history = await reader?.read();
       if (!ManagedAppScope.stillCurrent(context, scope) ||

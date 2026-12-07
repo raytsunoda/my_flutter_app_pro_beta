@@ -19,12 +19,14 @@ final class ManagedAiHistoryView {
     this.epoch, [
     this._snapshot,
     this._intent,
+    this._marker,
   ]);
 
   final ManagedAiHistoryReader _reader;
   final int epoch;
   final AiHistorySnapshot? _snapshot;
   final _DeleteIntent? _intent;
+  final AiHistoryMarker? _marker;
   bool get available =>
       _snapshot != null &&
       _aiHistoryWrites == 0 &&
@@ -58,6 +60,20 @@ final class ManagedAiHistoryView {
       return AiHistoryKeyStatus.blocked;
     return _snapshot?.classifyKey(key.date, key.type) ??
         AiHistoryKeyStatus.blocked;
+  }
+
+  /// Null indicates this type cannot be safely included in a bulk deletion.
+  Set<AiHistoryKey>? bulkDeletionKeys(String type) {
+    if (!available) return null;
+    final keys = <AiHistoryKey>{};
+    for (final row in _snapshot!.rows) {
+      final key = _rowKey(row)!;
+      if (key.type != type) continue;
+      if (_isHeld(key) || row['comment']!.trim().isEmpty || !keys.add(key)) {
+        return null;
+      }
+    }
+    return Set.unmodifiable(keys);
   }
 
   String? savedComment(String date, String type, {String? preferredText}) {
@@ -114,6 +130,7 @@ class ManagedAiHistoryReader {
         epoch,
         snapshot,
         intent != null && !intent.terminal ? intent : null,
+        marker,
       );
     } on Exception {
       return ManagedAiHistoryView._(this, epoch);

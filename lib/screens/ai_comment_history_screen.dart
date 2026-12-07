@@ -6,6 +6,7 @@ import '../l10n/ai_result_message.dart';
 import '../services/ai_history_generation_service.dart';
 import '../services/managed_app_data.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../services/ai_comment_service.dart';
 import '../services/ai_history_store.dart';
 import 'package:my_flutter_app_pro/l10n/strings.dart';
@@ -58,6 +59,8 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
   bool _managedUnavailable = false;
   bool _routeApplied = false; // pushNamed の arguments を一度だけ適用
   bool _confirmingGeneration = false;
+  bool _deleting = false;
+  ManagedAiHistoryView? _managedView;
 
   @override
   void initState() {
@@ -123,6 +126,7 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
     if (!_isCurrent) return;
     if (reader != null) {
       setState(() {
+        _managedView = null;
         _daily = [];
         _weekly = [];
         _monthly = [];
@@ -146,9 +150,11 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
     try {
       final dailyRows = await scope?.loadDaily();
       if (!_isCurrent) return;
-      weekly = await AiCommentService.loadWeeklyHistoryWithEmptySundays(
-        history: view, dailyRows: dailyRows,
-      );
+      weekly = dailyRows == null
+          ? await AiCommentService.loadWeeklyHistoryStrict(history: view)
+          : await AiCommentService.loadWeeklyHistoryWithEmptySundays(
+              history: view, dailyRows: dailyRows,
+            );
     } on Exception {
       if (!_isCurrent) return;
       weekly = await AiCommentService.loadWeeklyHistoryStrict(history: view);
@@ -156,6 +162,7 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
     if (!_isCurrent || request != _managedReadRequest ||
         !identical(reader, widget.aiHistoryReader) || !reader.isCurrent(view)) return;
     setState(() {
+      _managedView = view;
       _daily = daily;
       _weekly = weekly;
       _monthly = monthly;
@@ -398,14 +405,106 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
     );
   }
 
+  Future<void> _copyComment(AiHistoryKey key, String body) async {
+    if (!_isCurrent) return;
+    final reader = widget.aiHistoryReader;
+    final shown = _managedView;
+    if (reader == null || shown == null || !reader.isCurrent(shown)) return;
+    final current = await reader.read();
+    if (!_isCurrent || !identical(reader, widget.aiHistoryReader) ||
+        !reader.isCurrent(shown) ||
+        current.classifyKey(key.date, key.type) != AiHistoryKeyStatus.saved ||
+        current.savedComment(key.date, key.type, preferredText: body) != body) {
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: body));
+  }
+
+  Future<void> _deleteComment(AiHistoryKey key, ManagedAiHistoryView view) async {
+    final scope = widget.scope;
+    if (!_isCurrent || _deleting || scope == null ||
+        !identical(view, _managedView)) return;
+    setState(() => _deleting = true);
+    final t = AppLocalizations.of(context);
+    try {
+      var answered = false;
+      void answer(BuildContext dialogContext, bool confirmed) {
+        if (answered) return;
+        answered = true;
+        Navigator.pop(dialogContext, confirmed);
+      }
+
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          scrollable: true,
+          title: Text(t.aiDeleteCommentTitle),
+          content: Text(t.aiDeleteCommentBody),
+          actions: [
+            TextButton(
+              onPressed: () => answer(dialogContext, false),
+              child: Text(S.of(dialogContext).cancel),
+            ),
+            TextButton(
+              onPressed: () => answer(dialogContext, true),
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(dialogContext).colorScheme.error,
+              ),
+              child: Text(t.aiDeleteCommentAction),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !_isCurrent ||
+          ModalRoute.of(context)?.isCurrent == false) return;
+      final outcome = await scope.writer.deleteViewedComment(view, key);
+      if (!_isCurrent) return;
+      var message = switch (outcome) {
+        AiHistoryCommitStatus.blocked => t.aiDeleteCommentChanged,
+        AiHistoryCommitStatus.failedBeforeReplacement => t.aiDeleteCommentFailed,
+        _ => t.aiDeleteCommentUnverified,
+      };
+      if (outcome == AiHistoryCommitStatus.committed ||
+          outcome == AiHistoryCommitStatus.committedPendingCleanup) {
+        final current = await scope.reader.read();
+        if (!_isCurrent) return;
+        if (current.classifyKey(key.date, key.type) == AiHistoryKeyStatus.deleted) {
+          message = t.aiDeleteCommentDone;
+        }
+      }
+      _showDeletionMessage(message);
+    } on Exception {
+      _showDeletionMessage(t.aiDeleteCommentUnverified);
+    } on StateError {
+      _showDeletionMessage(t.aiDeleteCommentUnverified);
+    } finally {
+      if (_isCurrent) setState(() => _deleting = false);
+    }
+  }
+
+  void _showDeletionMessage(String message) {
+    if (!_isCurrent || ModalRoute.of(context)?.isCurrent == false) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Widget _card({
     required String kind,
+    required String type,
     required dynamic date,
     required dynamic body,
     String emptyMessage = 'コメントが保存されていません',
   }) {
     final subtitle = (date ?? '').toString().trim();
-    final text = (body ?? '').toString().trim();
+    final raw = (body ?? '').toString();
+    final text = raw.trim();
+    final target = normalizeAiHistoryKey(subtitle, type);
+    final view = _managedView;
+    final t = AppLocalizations.of(context);
+    final canDelete = widget.scope != null && view != null && target != null &&
+        view.classifyKey(target.date, target.type) == AiHistoryKeyStatus.saved &&
+        view.rows.where((row) =>
+            row['date'] == target.date && row['type'] == target.type).length == 1 &&
+        view.savedComment(target.date, target.type) == raw;
     final icon =
     kind == S.of(context).tabDaily
         ? '🧡'
@@ -469,6 +568,22 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
               ),
             ),
           ),
+          if (widget.scope != null && text.isNotEmpty && target != null)
+            Wrap(
+              children: [
+                IconButton(
+                  tooltip: t.aiCopyComment,
+                  icon: const Icon(Icons.copy),
+                  onPressed: _deleting ? null : () => _copyComment(target, raw),
+                ),
+                if (canDelete)
+                  IconButton(
+                    tooltip: t.aiDeleteCommentAction,
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: _deleting ? null : () => _deleteComment(target, view),
+                  ),
+              ],
+            ),
         ],
       ),
     );
@@ -514,6 +629,7 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
           //  return _card(kind: '日次', date: r['date'], body: r['comment']);
             return _card(
               kind: S.of(context).tabDaily,
+              type: 'daily',
               date: r['date'],
               body: r['comment'],
             );
@@ -538,6 +654,7 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
             //     emptyMessage: 'この週のコメントは保存されていません');
             return _card(
               kind: S.of(context).tabWeekly,
+              type: 'weekly',
               date: r['date'],
               body: r['comment'],
               emptyMessage: S.of(context).emptyWeekly,
@@ -563,6 +680,7 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
           //       emptyMessage: 'この月のコメントは保存されていません');
             return _card(
               kind: S.of(context).tabMonthly,
+              type: 'monthly',
               date: r['date'],
               body: r['comment'],
               emptyMessage: S.of(context).emptyMonthly,

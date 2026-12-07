@@ -1,3 +1,4 @@
+import 'ai_comment_bulk_delete_screen.dart';
 import '../widgets/ai_privacy_controls.dart';
 import '../services/managed_app_data.dart';
 import '../services/ai_history_store.dart';
@@ -1011,28 +1012,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _sectionTile(
           icon: Icons.privacy_tip_outlined,
           title: t.aiPrivacyTitle,
-          child: const AiPrivacyStatus(settings: true),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const AiPrivacyStatus(settings: true),
+              if (ManagedAppScope.of(context) != null)
+                TextButton(
+                  onPressed: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const AiCommentBulkDeleteScreen(),
+                    ),
+                  ),
+                  child: Text(t.aiBulkDeleteTitle),
+                ),
+            ],
+          ),
           initiallyExpanded: false,
         ),
 
-// ＝＝ AIコメント（週次／月次）再生成 ＝＝
-        //// 本番（リリース）では非表示。デバッグビルドのみ表示する
-        //if (kDebugMode)
-        // 本番（リリース）では非表示。debug/profileで表示する
-        if (!kReleaseMode)
-        _sectionTile(
-          icon: Icons.auto_fix_high_outlined,
-          title: t.aiCommentRegenerate,
-          initiallyExpanded: false,
-          child: _AiRegeneratePanel(onDone: () async {
-            // CSV/一覧の再読み込み（あなたの既存ヘルパ）
-            await _reloadSavedDates();
-            if (!mounted) return;
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('AIコメントを更新しました')),
-            );
-          }),
-        ),
         //if (kDebugMode)
         if (!kReleaseMode)
           _sectionTile(
@@ -1825,155 +1822,4 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 
 
-}
-
-
-class _AiRegeneratePanel extends StatefulWidget {
-  final Future<void> Function() onDone;
-  const _AiRegeneratePanel({required this.onDone});
-
-  @override
-  State<_AiRegeneratePanel> createState() => _AiRegeneratePanelState();
-}
-
-class _AiRegeneratePanelState extends State<_AiRegeneratePanel> {
-  DateTime _picked = DateTime.now();
-  String _kind = 'daily'; // 'daily' | 'weekly' | 'monthly'
-  bool _busy = false;
-
-  Future<void> _pickDate() async {
-    final now = DateTime.now();
-    final first = DateTime(now.year - 3, 1, 1);
-    final last = DateTime(now.year + 1, 12, 31);
-    final d = await showDatePicker(
-      context: context,
-      initialDate: _picked,
-      firstDate: first,
-      lastDate: last,
-    );
-    if (d != null) setState(() => _picked = d);
-  }
-
-  DateTime _toSunday(DateTime d) {
-    final wd = d.weekday % 7; // Sun=0
-    return DateTime(d.year, d.month, d.day).subtract(Duration(days: wd));
-  }
-
-  DateTime _toEom(DateTime d) => DateTime(d.year, d.month + 1, 0);
-
-  String _fmt(DateTime d) =>
-      '${d.year.toString().padLeft(4,'0')}/${d.month.toString().padLeft(2,'0')}/${d.day.toString().padLeft(2,'0')}';
-
-  Future<void> _deleteOnly() async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    try {
-      final data = ManagedAppScope.of(context);
-      if (data != null) {
-        final date = switch (_kind) {
-          'weekly' => _toSunday(_picked), 'monthly' => _toEom(_picked), _ => _picked,
-        };
-        if (!await data.start()) return;
-        final outcome = await data.writer.commitMutation(DeleteAiHistoryKey(date: _fmt(date), type: _kind));
-        if (!mounted) return;
-        final ja = Localizations.localeOf(context).languageCode == 'ja';
-        final message = switch (outcome) {
-          AiHistoryCommitStatus.committed => ja ? 'AIコメントは削除済みです。' : 'The AI comments were deleted.',
-          AiHistoryCommitStatus.committedPendingCleanup => ja
-              ? 'AIコメントは削除済みです。履歴の後処理が残っています。'
-              : 'The AI comments were deleted. History cleanup is pending.',
-          _ => ja ? '削除状況を確認中です。' : 'Deletion is being verified.',
-        };
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
-        return;
-      }
-      if (_kind == 'daily') {
-        await AiCommentService.hardDeleteByDateType(_fmt(_picked), 'daily');
-      } else if (_kind == 'weekly') {
-        final sun = _toSunday(_picked);
-        await AiCommentService.hardDeleteByDateType(_fmt(sun), 'weekly');
-      } else {
-        final eom = _toEom(_picked);
-        await AiCommentService.hardDeleteByDateType(_fmt(eom), 'monthly');
-      }
-
-      await widget.onDone();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('削除しました')),
-      );
-    } catch (_) {
-      debugPrint('[AI] delete_failed');
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('削除に失敗しました')),
-      );
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-
-  @override
-  Widget build(BuildContext context) {
-    final t = AppLocalizations.of(context);
-    final hint = (_kind == 'daily')
-        ? '日次: 選択日その日が対象（yyyy/MM/dd）'
-        : (_kind == 'weekly')
-        ? '週次: 選択日の属する「日曜日」が対象（その週のキー）'
-        : '月次: 選択日の「月末」が対象（その月のキー）';
-
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text('対象を選択（週次はその週の日曜／月次は月末がキー）'),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            DropdownButton<String>(
-              value: _kind,
-              items: const [
-                DropdownMenuItem(value: 'daily',   child: Text('日次')),
-                DropdownMenuItem(value: 'weekly',  child: Text('週次')),
-                DropdownMenuItem(value: 'monthly', child: Text('月次')),
-              ],
-              onChanged: _busy ? null : (v) => setState(() => _kind = v ?? 'daily'),
-            ),
-            const SizedBox(width: 12),
-            OutlinedButton.icon(
-              onPressed: _busy ? null : _pickDate,
-              icon: const Icon(Icons.date_range),
-              label: Text(_fmt(_picked)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Text(hint, style: TextStyle(fontSize: 12, color: Theme.of(context).brightness == Brightness.dark ? Theme.of(context).colorScheme.onSurfaceVariant : Colors.black54)),
-
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            ElevatedButton.icon(
-              onPressed: _busy ? null : _deleteOnly,
-              icon: const Icon(Icons.delete_outline),
-              label: const Text('対象タイプのみ削除'),
-            ),
-            const SizedBox(width: 12),
-            ElevatedButton.icon(
-              onPressed: null,
-              icon: const Icon(Icons.auto_fix_high),
-              label: Text(t.aiCommentRegenerate),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Text(t.aiCommentRegenerationPaused),
-        if (_busy) const Padding(
-          padding: EdgeInsets.only(top: 8.0),
-          child: LinearProgressIndicator(minHeight: 2),
-        ),
-      ],
-    );
-  }
 }

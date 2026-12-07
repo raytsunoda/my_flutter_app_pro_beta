@@ -165,20 +165,20 @@ class _ReflectionSearchScreenState extends State<_ReflectionSearchContent> {
     _runSearch();
   }
 
-  Future<bool> _stillVisible(ReflectionRecord record) async {
-    final reader = _aiReader;
-    if (reader == null || !_isAi(record)) return true;
-    final view = await reader.read();
-    return _isCurrent &&
-        identical(reader, _aiReader) &&
-        reader.isCurrent(view) &&
-        ReflectionRepository.managedAiRecords(view).any(
-          (current) =>
-              current.date == record.date &&
-              current.source == record.source &&
-              current.text == record.text,
-        );
-  }
+  bool _stillVisible(
+    ReflectionRecord record,
+    ManagedAiHistoryReader reader,
+    ManagedAiHistoryView view,
+  ) =>
+      _isCurrent &&
+      identical(reader, _aiReader) &&
+      reader.isCurrent(view) &&
+      ReflectionRepository.managedAiRecords(view).any(
+        (current) =>
+            current.date == record.date &&
+            current.source == record.source &&
+            current.text == record.text,
+      );
 
   Future<void> _load() async {
     if (!_isCurrent) return;
@@ -422,8 +422,12 @@ class _ReflectionSearchScreenState extends State<_ReflectionSearchContent> {
   }
 
   Future<void> _copy(ReflectionRecord record) async {
-    if (_aiReader != null && !await _stillVisible(record)) return;
     if (!_isCurrent) return;
+    final reader = _aiReader;
+    if (reader != null && _isAi(record)) {
+      final view = await reader.read();
+      if (!_stillVisible(record, reader, view)) return;
+    }
     await Clipboard.setData(ClipboardData(text: record.text));
 
     if (!_isCurrent) return;
@@ -446,8 +450,10 @@ class _ReflectionSearchScreenState extends State<_ReflectionSearchContent> {
   Future<void> _openDay(ReflectionRecord record) async {
     if (!_isCurrent) return;
     final reader = _aiReader;
-    if (reader != null && !await _stillVisible(record)) return;
-    if (!_isCurrent) return;
+    if (reader != null && _isAi(record)) {
+      final view = await reader.read();
+      if (!_stillVisible(record, reader, view)) return;
+    }
     final onOpenDay = widget.onOpenDay;
     if (onOpenDay != null) {
       onOpenDay(context, record);
@@ -591,6 +597,8 @@ class _ReflectionSearchScreenState extends State<_ReflectionSearchContent> {
   Widget _buildRecord(ReflectionRecord record) {
     final colors = Theme.of(context).colorScheme;
 
+    final text = _highlightedText(record.text);
+    final bodyStyle = TextStyle(fontSize: 16, height: 1.6, color: colors.onSurface);
     return Card(
       color: colors.surfaceContainerLow,
       margin: const EdgeInsets.only(bottom: 12),
@@ -628,14 +636,11 @@ class _ReflectionSearchScreenState extends State<_ReflectionSearchContent> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 12),
-            SelectableText.rich(
-              _highlightedText(record.text),
-              style: TextStyle(
-                fontSize: 16,
-                height: 1.6,
-                color: colors.onSurface,
-              ),
-            ),
+            if (_aiReader != null && _isAi(record))
+              // The platform selection menu would bypass the verified copy action.
+              Text.rich(text, style: bodyStyle)
+            else
+              SelectableText.rich(text, style: bodyStyle),
             if (_canOpenDay(record))
               Align(
                 alignment: Alignment.centerRight,

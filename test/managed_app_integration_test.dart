@@ -6,11 +6,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:my_flutter_app_pro/gen_l10n/app_localizations.dart';
 import "package:my_flutter_app_pro/l10n/strings.dart";
 import 'package:my_flutter_app_pro/main.dart';
 import 'package:my_flutter_app_pro/screens/ai_comment_history_screen.dart';
+import 'package:my_flutter_app_pro/screens/ai_comment_bulk_delete_screen.dart';
 import 'package:my_flutter_app_pro/screens/ai_partner_screen.dart';
 import 'package:my_flutter_app_pro/screens/reflection_search_screen.dart';
 import 'package:my_flutter_app_pro/screens/tips_screen.dart';
@@ -124,6 +126,475 @@ class _JournalFailure implements File {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('E-5c returning to the partner discards previously displayed daily, weekly and monthly text', (
+    tester,
+  ) async {
+    final f = _Fixture();
+    final documents = mockDocumentsDirectory(tester, reflectionTestDirectory());
+    const daily = 'E5c synthetic partner daily';
+    const weekly = 'E5c synthetic partner weekly';
+    const monthly = 'E5c synthetic partner monthly';
+    f.file(AiHistoryStore.mainFile).writeAsStringSync(
+      'date,type,comment\n'
+      '2024/04/08,daily,$daily\n'
+      '2024/04/07,weekly,$weekly\n'
+      '2024/03/31,monthly,$monthly\n',
+    );
+    await tester.binding.setSurfaceSize(const Size(900, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final navigator = GlobalKey<NavigatorState>();
+    late AiConsentSnapshot consent;
+    late List<int> dailyBytes;
+    await tester.runAsync(() async {
+      await f.compose(confirmed: false);
+      consent = f.data.consent!.snapshot;
+      expect(await f.data.start(), isTrue);
+      await f.data.importDaily(_input('2024/04/08', 'E5c preserved memo'));
+      dailyBytes = f.file(DailyAiDeletionService.dailyFile).readAsBytesSync();
+      await tester.pumpWidget(ManagedAppScope(
+        data: f.data,
+        child: MaterialApp(
+          navigatorKey: navigator,
+          locale: const Locale('en'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const AIPartnerScreen(),
+        ),
+      ));
+    });
+    await pumpUntilVisible(tester, find.text(daily));
+    await pumpUntilVisible(tester, find.textContaining(weekly));
+    final monthlyPreview = find.text('Monthly reflection');
+    await tester.ensureVisible(monthlyPreview);
+    await tester.runAsync(() => tester.tap(monthlyPreview));
+    await pumpUntilVisible(tester, find.textContaining(monthly));
+    await tester.runAsync(() async {
+      navigator.currentState!.push(MaterialPageRoute<void>(
+        builder: (_) => const AiCommentBulkDeleteScreen(),
+      ));
+      await tester.pump();
+    });
+    final dailyOption = find.byKey(const ValueKey('daily'));
+    await pumpUntilVisible(tester, dailyOption);
+    await tester.pumpAndSettle();
+    for (final type in ['daily', 'weekly', 'monthly']) {
+      await tester.tap(find.byKey(ValueKey(type)));
+      await tester.pump();
+    }
+    await tester.runAsync(() => tester.tap(find.widgetWithText(OutlinedButton, 'Delete')));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => tester.tap(find.text('Continue to Delete')));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => tester.tap(find.widgetWithText(TextButton, 'Delete')));
+    await pumpUntilVisible(tester, find.text('3 AI comments deleted.'));
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    await pumpUntilVisible(tester, find.textContaining('E5c preserved memo'));
+    for (final body in [daily, weekly, monthly]) {
+      expect(find.textContaining(body), findsNothing);
+    }
+    final t = AppLocalizations.of(tester.element(find.byType(AIPartnerScreen)));
+    for (final generate in [t.aiGenerateDaily, t.aiGenerateWeekly, t.aiGenerateMonthly]) {
+      expect(find.text(generate), findsNothing);
+    }
+    expect(find.text('Regenerate AI comments'), findsNothing);
+    expect(f.data.consent!.snapshot, consent);
+    expect(f.file(DailyAiDeletionService.dailyFile).readAsBytesSync(), dailyBytes);
+    await tester.runAsync(() async {
+      final owner = f.data.consent!;
+      await owner.withdraw();
+      await owner.grant();
+      await owner.confirmUse(confirmed: true);
+      expect(owner.issueToken(), isNotNull);
+      await AiConsentRequest.capture(owner).run(() async {
+        final service = f.data.generation;
+        for (final result in [
+          await service.ensureDaily(DateTime(2024, 4, 8)),
+          await service.ensureWeekly(DateTime(2024, 4, 7)),
+          await service.ensureMonthly(DateTime(2024, 3, 31)),
+        ]) {
+          expect(result.isSaved, isFalse);
+          expect(result.comment, isNull);
+        }
+      });
+      final view = await f.data.reader.read();
+      expect(view.classifyKey('2024/04/08', 'daily'), AiHistoryKeyStatus.deleted);
+      expect(view.classifyKey('2024/04/07', 'weekly'), AiHistoryKeyStatus.deleted);
+      expect(view.classifyKey('2024/03/31', 'monthly'), AiHistoryKeyStatus.deleted);
+    });
+    expect(f.calls, isEmpty);
+    expect(documents, isEmpty);
+  });
+
+  for (final (action, lang, types) in [
+    ('single', 'en', ['daily']),
+    ('single', 'en', ['weekly']),
+    ('single', 'ja', ['monthly']),
+    ('multi', 'en', ['daily', 'monthly']),
+    ('all', 'ja', ['daily', 'weekly', 'monthly']),
+    ('cancel-first', 'en', ['daily']),
+    ('cancel-final', 'ja', ['daily', 'weekly']),
+    ('stale-count', 'en', ['daily', 'weekly']),
+    ('stale-content', 'en', ['daily']),
+    ('failed', 'en', ['daily', 'weekly']),
+    ('unknown', 'en', ['daily', 'weekly']),
+    ('empty', 'en', <String>[]),
+    ('corrupt', 'en', <String>[]),
+    ('duplicate', 'en', <String>[]),
+    ('pending-replacement', 'en', ['daily', 'weekly']),
+  ]) {
+    testWidgets('E-5b $action $lang ${types.join(",")}', (tester) async {
+      final f = _Fixture();
+      final documents = mockDocumentsDirectory(tester, reflectionTestDirectory());
+      const date = '2024/03/31';
+      const kinds = ['daily', 'weekly', 'monthly'];
+      final csv = f.file(AiHistoryStore.mainFile);
+      final initial = [
+        'date,type,comment',
+        if (action != 'empty')
+          for (final type in kinds) '$date,$type,synthetic $type',
+        if (action == 'duplicate') '$date,daily,synthetic duplicate',
+        '',
+      ].join('\n');
+      csv.writeAsStringSync(initial);
+      f.file(AiHistoryStore.backupFile).writeAsStringSync(initial);
+      final favorites = f.file('favorite_words.csv')
+        ..writeAsStringSync('createdAt,date,text\n$date,$date,synthetic favorite\n');
+      final favoriteBytes = favorites.readAsBytesSync();
+      await tester.binding.setSurfaceSize(const Size(320, 570));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      late List<int> dailyBefore;
+      late AiConsentSnapshot consentBefore;
+      late int generation;
+      AiHistoryReplacementTicket? pendingReplacement;
+      await tester.runAsync(() async {
+        await f.compose(confirmed: ['stale-content', 'pending-replacement'].contains(action));
+        if (lang == 'ja') await f.data.consent!.withdraw();
+        if (action == 'multi') await f.data.consent!.deny();
+        consentBefore = f.data.consent!.snapshot;
+        expect(await f.data.start(), isTrue);
+        await f.data.importDaily(_input(date));
+        dailyBefore = f.file(DailyAiDeletionService.dailyFile).readAsBytesSync();
+        generation = f.marker.value!.generation;
+        if (action == 'pending-replacement') {
+          pendingReplacement = await f.data.writer.prepareReplacement(date, 'daily');
+          expect(pendingReplacement, isNotNull);
+        }
+        if (action == 'corrupt') csv.writeAsStringSync('invalid');
+        await tester.pumpWidget(ManagedAppScope(
+          data: f.data,
+          child: MaterialApp(
+            locale: Locale(lang),
+            theme: ThemeData(brightness: lang == 'ja' ? Brightness.dark : Brightness.light),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.5)),
+              child: child!,
+            ),
+            home: action == 'all'
+                ? const SettingsScreen()
+                : const AiCommentBulkDeleteScreen(),
+          ),
+        ));
+      });
+      if (action == 'all') {
+        await tester.tap(find.text('AI機能とプライバシー'));
+        await tester.pumpAndSettle();
+        final entry = find.text('AIコメントの一括削除');
+        await tester.ensureVisible(entry);
+        await tester.pump();
+        await tester.runAsync(() async {
+          await tester.tap(entry);
+          await tester.pump();
+        });
+      }
+
+      final ja = lang == 'ja';
+      final deleteLabel = ja ? '削除する' : 'Delete';
+      final delete = find.widgetWithText(OutlinedButton, deleteLabel);
+      final daily = find.byKey(const ValueKey('daily'));
+      if (action == 'corrupt') {
+        await pumpUntilVisible(tester, find.text('Could not verify saved AI comments.'));
+      } else {
+        await pumpUntilVisible(tester, daily);
+        for (final tile in tester.widgetList<CheckboxListTile>(find.byType(CheckboxListTile))) {
+          expect(tile.value, false);
+        }
+        if (action == 'duplicate') {
+          expect(tester.widget<CheckboxListTile>(daily).onChanged, isNull);
+          expect(tester.widget<CheckboxListTile>(find.byKey(const ValueKey('weekly'))).onChanged,
+              isNotNull);
+        }
+      }
+      expect(tester.widget<OutlinedButton>(delete).onPressed, isNull);
+      if (types.isNotEmpty) {
+        final before = csv.readAsBytesSync();
+        for (final type in types) {
+          final option = find.byKey(ValueKey(type));
+          await tester.ensureVisible(option);
+          await tester.pump();
+          await tester.tap(option);
+          await tester.pump();
+        }
+        final all = action == 'all';
+        final count = types.length;
+        expect(find.text(ja ? '削除対象：合計$count件'
+            : 'Selected: $count ${count == 1 ? "comment" : "comments"}'), findsOneWidget);
+        await tester.ensureVisible(delete);
+        await tester.pump();
+        await tester.runAsync(() async {
+          if (action == 'failed') {
+            await IOOverrides.runZoned(
+              () => tester.tap(delete),
+              createFile: (path) => _JournalFailure(_Native().createFile(path)),
+              fseGetType: (path, follow) async => _Native().fseGetTypeSync(path, follow),
+            );
+          } else {
+            await tester.tap(delete);
+          }
+          await tester.tap(delete, warnIfMissed: false);
+          await tester.pumpAndSettle();
+        });
+        expect(find.byType(AlertDialog), findsOneWidget);
+        expect(find.text(ja
+            ? (all ? 'すべてのAIコメントを削除しますか？' : '選択したAIコメントを削除しますか？')
+            : 'Delete Selected AI Comments?'), findsOneWidget);
+        expect(csv.readAsBytesSync(), before);
+        expect(f.marker.value!.generation, generation);
+        final cancel = find.widgetWithText(TextButton, ja ? 'キャンセル' : 'Cancel');
+        if (action == 'cancel-first') {
+          await tester.tap(cancel);
+          await tester.pumpAndSettle();
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(csv.readAsBytesSync(), before);
+        } else {
+          final next = find.widgetWithText(TextButton, ja ? '削除を続ける' : 'Continue to Delete');
+          await tester.runAsync(() async {
+            await tester.tap(next);
+            await tester.tap(next, warnIfMissed: false);
+            await tester.pumpAndSettle();
+          });
+          expect(find.byType(AlertDialog), findsOneWidget);
+          expect(find.text(ja ? '最終確認' : 'Final Confirmation'), findsOneWidget);
+          expect(csv.readAsBytesSync(), before);
+          expect(f.marker.value!.generation, generation);
+          if (action == 'cancel-final') {
+            await tester.tap(cancel);
+            await tester.pumpAndSettle();
+            expect(find.byType(AlertDialog), findsNothing);
+            expect(csv.readAsBytesSync(), before);
+          } else {
+            if (action == 'stale-content' || action == 'stale-count') {
+              await tester.runAsync(() async {
+                final writer = f.data.writer;
+                final result = action == 'stale-count'
+                    ? await writer.commitMutation(
+                        const DeleteAiHistoryKey(date: date, type: 'weekly'),
+                      )
+                    : await AiConsentRequest.capture(f.data.consent).run(() async {
+                        final ticket = await writer.prepareReplacement(date, 'daily');
+                        return writer.commitReplacement(ticket!, 'changed synthetic daily');
+                      });
+                expect(result, AiHistoryCommitStatus.committed);
+              });
+            }
+            final beforeFinal = csv.readAsBytesSync();
+            if (action == 'unknown') f.marker.failNextWrite = true;
+            final finalDelete = find.widgetWithText(TextButton, deleteLabel);
+            await tester.runAsync(() async {
+              await tester.tap(finalDelete);
+              await tester.tap(finalDelete, warnIfMissed: false);
+            });
+            final success = ['single', 'multi', 'all', 'pending-replacement'].contains(action);
+            final message = switch (action) {
+              'stale-count' || 'stale-content' =>
+                'Deletion was stopped for safety. Please select the comments you wish to delete again.',
+              'failed' => 'Could not delete the AI comments.',
+              'unknown' => 'Could not verify whether the AI comments were deleted.',
+              _ => ja ? '$count件のAIコメントを削除しました。'
+                  : '$count AI ${count == 1 ? "comment" : "comments"} deleted.',
+            };
+            await pumpUntilVisible(tester, find.text(message));
+            if (success || action == 'unknown') {
+              await tester.runAsync(() async {
+                if (action == 'unknown') {
+                  expect(await f.data.writer.recoverPendingCommit(),
+                      AiHistoryCommitStatus.committed);
+                }
+                if (pendingReplacement != null) {
+                  final lateCommit = await AiConsentRequest.capture(f.data.consent).run(
+                    () => f.data.writer.commitReplacement(pendingReplacement!, 'late synthetic response'),
+                  );
+                  expect(lateCommit, AiHistoryCommitStatus.blocked);
+                }
+                final view = await f.data.reader.read();
+                expect(view.generation, generation + 1);
+                for (final type in kinds) {
+                  if (types.contains(type)) {
+                    expect(view.classifyKey(date, type), AiHistoryKeyStatus.deleted);
+                    expect(view.savedComment(date, type), isNull);
+                    expect(await f.data.writer.prepareGeneration(date, type), isNull);
+                  } else {
+                    expect(view.savedComment(date, type), 'synthetic $type');
+                  }
+                }
+              });
+              expect(f.file(AiHistoryStore.backupFile).readAsStringSync(), initial);
+            } else {
+              expect(csv.readAsBytesSync(), beforeFinal);
+            }
+          }
+        }
+      }
+      expect(f.file(DailyAiDeletionService.dailyFile).readAsBytesSync(), dailyBefore);
+      expect(favorites.readAsBytesSync(), favoriteBytes);
+      expect(f.data.consent!.snapshot, consentBefore);
+      expect(f.data.isPro(), isTrue);
+      expect(f.calls, isEmpty);
+      expect(documents, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final (tab, type, lang, action) in [
+    (0, 'daily', 'en', 'delete'),
+    (1, 'weekly', 'ja', 'delete'),
+    (2, 'monthly', 'en', 'delete'),
+    (0, 'daily', 'ja', 'cancel'),
+    (0, 'daily', 'en', 'stale'),
+    (0, 'daily', 'en', 'failed'),
+    (0, 'daily', 'en', 'unknown'),
+  ]) {
+    testWidgets('E-5a $type $action in $lang', (tester) async {
+      final f = _Fixture();
+      final documents = mockDocumentsDirectory(tester, reflectionTestDirectory());
+      const date = '2024/03/31';
+      const otherDate = '2024/02/29';
+      final otherType = tab == 0 ? 'monthly' : 'daily';
+      const body = 'selected synthetic comment';
+      final history = 'date,type,comment\n$date,$type,$body\n'
+          '$otherDate,$otherType,other synthetic comment\n';
+      f.file(AiHistoryStore.mainFile).writeAsStringSync(history);
+      f.file(AiHistoryStore.backupFile).writeAsStringSync(history);
+      await tester.binding.setSurfaceSize(const Size(320, 570));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      late List<int> dailyBefore;
+      late AiConsentSnapshot consentBefore;
+      await tester.runAsync(() async {
+        await f.compose(confirmed: false);
+        if (lang == 'ja') await f.data.consent!.withdraw();
+        if (action == 'cancel') await f.data.consent!.deny();
+        consentBefore = f.data.consent!.snapshot;
+        expect(f.data.consent!.issueToken(), isNull);
+        expect(await f.data.start(), isTrue);
+        await f.data.importDaily(_input(date));
+        dailyBefore = f.file(DailyAiDeletionService.dailyFile).readAsBytesSync();
+        await tester.pumpWidget(ManagedAppScope(
+          data: f.data,
+          child: MaterialApp(
+            locale: Locale(lang),
+            theme: ThemeData(brightness: lang == 'ja' ? Brightness.dark : Brightness.light),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(1.5)),
+              child: child!,
+            ),
+            home: AiCommentHistoryScreen(initialTab: tab),
+          ),
+        ));
+      });
+      final delete = find.byTooltip(lang == 'ja' ? '削除する' : 'Delete');
+      await pumpUntilVisible(tester, delete);
+      final copied = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      if (action == 'delete') {
+        await tester.runAsync(() async {
+          messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') {
+              copied.add((call.arguments as Map)['text'] as String);
+            }
+            return null;
+          });
+          final copy = find.byTooltip(lang == 'ja' ? 'AIコメントをコピー' : 'Copy AI comment');
+          await tester.ensureVisible(copy);
+          await tester.pump();
+          await tester.tap(copy);
+          final deadline = Stopwatch()..start();
+          while (copied.isEmpty && deadline.elapsed < const Duration(seconds: 5)) {
+            await tester.pump();
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+          expect(copied, [body]);
+        });
+      }
+      await tester.ensureVisible(delete);
+      await tester.pump();
+      if (action == 'failed') {
+        await tester.runAsync(() => IOOverrides.runZoned(
+          () => tester.tap(delete),
+          createFile: (path) => _JournalFailure(_Native().createFile(path)),
+          fseGetType: (path, follow) async => _Native().fseGetTypeSync(path, follow),
+        ));
+      } else {
+        await tester.runAsync(() => tester.tap(delete));
+      }
+      await tester.tap(delete, warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.text(lang == 'ja' ? 'AIコメントを削除しますか？' : 'Delete AI Comment?'), findsOneWidget);
+      if (action == 'stale') {
+        await tester.runAsync(() async {
+          expect(await f.data.writer.commitMutation(
+            DeleteAiHistoryKey(date: otherDate, type: otherType),
+          ), AiHistoryCommitStatus.committed);
+        });
+      }
+      final confirm = find.widgetWithText(TextButton, lang == 'ja' ? '削除する' : 'Delete');
+      if (action == 'cancel') {
+        await tester.tap(find.widgetWithText(TextButton, 'キャンセル'));
+        await tester.pumpAndSettle();
+        expect(f.file(AiHistoryStore.mainFile).readAsStringSync(), history);
+        expect(find.text(body), findsOneWidget);
+      } else {
+        if (action == 'unknown') f.marker.failNextWrite = true;
+        await tester.runAsync(() async {
+          await tester.tap(confirm);
+          await tester.tap(confirm, warnIfMissed: false);
+        });
+        final message = switch (action) {
+          'stale' => 'Deletion was stopped for safety. Please select the comment you wish to delete again.',
+          'failed' => 'Could not delete the AI comment.',
+          'unknown' => 'Could not verify whether the AI comment was deleted.',
+          _ => lang == 'ja' ? 'AIコメントを削除しました。' : 'AI comment deleted.',
+        };
+        await pumpUntilVisible(tester, find.text(message));
+        if (action == 'delete') {
+          expect(find.text(body), findsNothing);
+          expect(find.byTooltip(lang == 'ja' ? 'AIコメントをコピー' : 'Copy AI comment'),
+              findsNothing);
+          await tester.runAsync(() async {
+            final view = await f.data.reader.read();
+            expect(view.classifyKey(date, type), AiHistoryKeyStatus.deleted);
+            expect(view.savedComment(otherDate, otherType), 'other synthetic comment');
+            expect(await f.data.writer.prepareGeneration(date, type), isNull);
+          });
+          expect(f.file(AiHistoryStore.backupFile).readAsStringSync(), history);
+        } else if (action != 'unknown') {
+          expect(f.file(AiHistoryStore.mainFile).readAsStringSync(), contains(body));
+        }
+      }
+      expect(tester.takeException(), isNull);
+      expect(f.file(DailyAiDeletionService.dailyFile).readAsBytesSync(), dailyBefore);
+      expect(f.data.consent!.snapshot, consentBefore);
+      expect(f.data.isPro(), isTrue);
+      expect(f.calls, isEmpty);
+      expect(documents, isEmpty);
+    });
+  }
 
   testWidgets(
     'E-1e: settings deletion survives restart and screen-driven generation',

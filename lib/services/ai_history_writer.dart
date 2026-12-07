@@ -116,6 +116,41 @@ class AiHistoryWriter {
   Future<AiHistoryCommitStatus> commitMutation(AiHistoryMutation mutation) =>
       _dispatch(_HistoryRequest(_HistoryOperation.mutate, mutation: mutation));
 
+  /// Delete only the unique saved row shown in the confirmation snapshot.
+  /// The snapshot belongs to the root isolate and cannot be used remotely.
+  Future<AiHistoryCommitStatus> deleteViewedComment(
+    ManagedAiHistoryView view,
+    AiHistoryKey key,
+  ) => _deleteViewed(view, [key]);
+
+  /// One journaled mutation for the exact confirmed set of saved keys.
+  Future<AiHistoryCommitStatus> deleteViewedComments(
+    ManagedAiHistoryView view,
+    Set<AiHistoryKey> keys,
+  ) => _deleteViewed(view, keys);
+
+  Future<AiHistoryCommitStatus> _deleteViewed(
+    ManagedAiHistoryView view,
+    Iterable<AiHistoryKey> keys,
+  ) async {
+    final mutation = DeleteAiHistoryKeys(keys);
+    if (mutation.keys.isEmpty) return AiHistoryCommitStatus.blocked;
+    if (!identical(view._reader.store, store) ||
+        !identical(view._reader.markers, markers)) {
+      return AiHistoryCommitStatus.blocked;
+    }
+    final endpoint = await _HistoryCoordinator.resolve(this);
+    if (endpoint.local == null) return AiHistoryCommitStatus.blocked;
+    return (await endpoint.run(
+      this,
+      _HistoryRequest(
+        _HistoryOperation.mutate,
+        mutation: mutation,
+        deletionView: view,
+      ),
+    )) as AiHistoryCommitStatus;
+  }
+
   /// An ordered read. This never performs recovery or touches the filesystem
   /// except to read the history and confirm its directory identity.
   Future<AiHistorySnapshot> readSnapshot() =>
@@ -266,6 +301,7 @@ class AiHistoryWriter {
     AiHistoryMutation? mutation, {
     AiHistoryGenerationTicket? ticket,
     AiHistoryReplacementTicket? replacement,
+    ManagedAiHistoryView? deletionView,
     void Function(
       AiHistoryMarker? previous,
       AiHistoryMarker next,
@@ -309,6 +345,31 @@ class AiHistoryWriter {
       }
       if (!await _matchesInputs(before, marker))
         return AiHistoryCommitStatus.blocked;
+
+      if (deletionView != null) {
+        final keys = (mutation as DeleteAiHistoryKeys).keys;
+        final record = await _readDeletion(store);
+        final intent = record.intent;
+        if (!record.valid ||
+            !_sameMarker(deletionView._marker, marker) ||
+            !_sameRows(deletionView._snapshot!.rows, snapshot.rows)) {
+          return AiHistoryCommitStatus.blocked;
+        }
+        final counts = <AiHistoryKey, int>{};
+        for (final row in snapshot.rows) {
+          final key = _rowKey(row)!;
+          if (keys.contains(key)) {
+            counts.update(key, (count) => count + 1, ifAbsent: () => 1);
+          }
+        }
+        for (final key in keys) {
+          if (counts[key] != 1 ||
+              snapshot.classifyKey(key.date, key.type) != AiHistoryKeyStatus.saved ||
+              (intent != null && !intent.terminal && intent.dates.contains(key.date))) {
+            return AiHistoryCommitStatus.blocked;
+          }
+        }
+      }
 
       final oldCsv = before[AiHistoryStore.mainFile]!.bytes;
       final oldState = before[AiHistoryStore.stateFile]!.bytes;

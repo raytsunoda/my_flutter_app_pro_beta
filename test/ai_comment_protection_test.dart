@@ -312,15 +312,15 @@ void main() {
   );
 
   for (final (language, title, reason) in [
-    ('ja', 'AIコメントの再生成', '保存済みのAIコメントを保護するため、再生成を一時停止しています。'),
+    ('ja', 'AIコメントの再生成', 'このアプリでは保存済みのAIコメントを再生成できません。'),
     (
       'en',
       'Regenerate AI comments',
-      'Regeneration is temporarily paused to protect saved AI comments.',
+      'Saved AI comments cannot be regenerated in this app.',
     ),
   ]) {
     testWidgets(
-      'settings and developer tools show the pause reason in $language',
+      'settings has no regeneration panel and developer tools explain the restriction in $language',
       (tester) async {
         final dir = _fixtures(tester);
         Widget app(Widget home) => MaterialApp(
@@ -345,23 +345,9 @@ void main() {
             await tester.pumpAndSettle();
             final before = _snapshot(dir);
             final beforeCount = _countFiles(dir);
-            await tester.ensureVisible(find.text(title));
-            await tester.tap(find.text(title));
-            await tester.pumpAndSettle();
-            expect(find.text(reason), findsOneWidget);
-            final regenerate = find.widgetWithIcon(
-              ElevatedButton,
-              Icons.auto_fix_high,
-            );
-            final delete = find.widgetWithIcon(
-              ElevatedButton,
-              Icons.delete_outline,
-            );
-            expect(tester.widget<ElevatedButton>(regenerate).onPressed, isNull);
-            expect(tester.widget<ElevatedButton>(delete).onPressed, isNotNull);
-            await tester.ensureVisible(regenerate);
-            await tester.tap(regenerate);
-            await tester.pumpAndSettle();
+            expect(find.text(title), findsNothing);
+            expect(find.text('対象タイプのみ削除'), findsNothing);
+            expect(find.widgetWithIcon(ElevatedButton, Icons.auto_fix_high), findsNothing);
 
             await tester.pumpWidget(app(const DeveloperToolsScreen()));
             await tester.pumpAndSettle();

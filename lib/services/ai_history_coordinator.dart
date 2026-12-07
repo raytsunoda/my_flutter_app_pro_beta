@@ -60,6 +60,7 @@ final class _HistoryRequest {
     this.ticket,
     this.key,
     this.replacement,
+    this.deletionView,
   });
 
   final _HistoryOperation operation;
@@ -67,6 +68,7 @@ final class _HistoryRequest {
   final AiHistoryGenerationTicket? ticket;
   final AiHistoryKey? key;
   final AiHistoryReplacementTicket? replacement;
+  final ManagedAiHistoryView? deletionView;
 }
 
 final class _HistoryEndpoint {
@@ -201,8 +203,16 @@ final class _HistoryCoordinator {
   }
 
   Future<Object?> enqueue(AiHistoryWriter writer, _HistoryRequest request) {
+    final view = request.deletionView;
     return _serialize(
       () => _execute(writer, request),
+      reject: view == null ? null : () {
+        final mutation = request.mutation! as DeleteAiHistoryKeys;
+        return mutation.keys.every((key) =>
+                view.classifyKey(key.date, key.type) == AiHistoryKeyStatus.saved)
+            ? null
+            : AiHistoryCommitStatus.blocked;
+      },
       changesVisibility:
           request.operation != _HistoryOperation.read &&
           request.operation != _HistoryOperation.prepare &&
@@ -216,16 +226,20 @@ final class _HistoryCoordinator {
   Future<T> _serialize<T>(
     Future<T> Function() operation, {
     bool changesVisibility = false,
+    T? Function()? reject,
   }) {
     Future<T> runExclusive() =>
         runZoned(operation, zoneValues: {_activeArea: area});
     // Listeners may enqueue a fresh read. Notify them outside the guarded
     // operation's zone so they do not inherit its reentrancy marker.
     final next = _tail.then(
-      (_) =>
-          changesVisibility
-              ? _trackAiHistoryChanges(runExclusive)
-              : runExclusive(),
+      (_) {
+        final rejected = reject?.call();
+        if (rejected != null) return Future.value(rejected);
+        return changesVisibility
+            ? _trackAiHistoryChanges(runExclusive)
+            : runExclusive();
+      },
     );
     // An exceptional operation must release the queue for subsequent requests.
     _tail = next.then<void>((_) {}, onError: (Object _, StackTrace __) {});
@@ -390,6 +404,7 @@ final class _HistoryCoordinator {
           mutation,
           ticket: request.ticket,
           replacement: request.replacement,
+          deletionView: request.deletionView,
           area: area,
           onVerified: (previous, next, journal, fingerprint) {
             if (!_sameMarker(_verifiedMarker, previous)) {

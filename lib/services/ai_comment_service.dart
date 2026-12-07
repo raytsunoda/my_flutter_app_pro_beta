@@ -1727,29 +1727,9 @@ return added;
 
 
 
-// 生の rows（date,type,comment,createdAt）を ai_comment_log に保存
-  static Future<void> _saveHistoryRaw(List<Map<String, dynamic>> rows) async {
-    // 文字列化して Map<String,String> に揃える
-    final out = rows.map((e) => <String, String>{
-      'date'      : '${e['date'] ?? ''}',
-      'type'      : '${e['type'] ?? ''}',
-      'comment'   : '${e['comment'] ?? ''}',
-      'createdAt' : '${e['createdAt'] ?? ''}',
-    }).toList();
-    await CsvLoader.writeAiCommentLog(out);
-  }
   // Disabled for the same reason as the fallback repair paths.
   static Future<void> forceRecreateDaily(DateTime date) async {}
 
-// 指定の年月日と種別で、履歴ログの該当行を物理削除
-  static Future<int> hardDeleteByDateType(String ymd, String type) async {
-    final raw = await _loadHistoryRaw();
-    final remain = raw.where((r) => !(r['date'] == ymd && r['type'] == type)).toList();
-    await _saveHistoryRaw(remain);
-    return raw.length - remain.length;
-  }
-
-  // Legacy retry entry point. Explicit deletion uses hardDeleteByDateType.
   static Future<void> forceDeleteDaily(DateTime date) async {}
 
 // 1日の raw レコードを date+type で抽出（デバッグ専用）

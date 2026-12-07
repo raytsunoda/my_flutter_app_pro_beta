@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -14,6 +15,7 @@ import 'package:my_flutter_app_pro/screens/ai_partner_screen.dart';
 import 'package:my_flutter_app_pro/screens/one_day_view.dart';
 import 'package:my_flutter_app_pro/screens/reflection_search_screen.dart';
 import 'package:my_flutter_app_pro/services/ai_comment_service.dart';
+import 'package:my_flutter_app_pro/services/ai_comment_exporter.dart';
 import 'package:my_flutter_app_pro/services/ai_history_generation_service.dart';
 import 'package:my_flutter_app_pro/services/ai_history_store.dart';
 import 'package:my_flutter_app_pro/services/reflection_repository.dart';
@@ -177,7 +179,8 @@ Widget _app(Widget child, {String lang = 'en'}) => MaterialApp(
 
 Finder _body(String text) => find.byWidgetPredicate(
   (widget) =>
-      widget is SelectableText && widget.textSpan?.toPlainText() == text,
+      (widget is SelectableText && widget.textSpan?.toPlainText() == text) ||
+      (widget is Text && widget.textSpan?.toPlainText() == text),
 );
 
 Future<void> _pumpSearch(
@@ -403,6 +406,68 @@ void main() {
       expect(_body('match gratitude'), findsOneWidget);
     },
   );
+
+  testWidgets('a pending managed AI copy cannot publish a deleted search result', (
+    tester,
+  ) async {
+    final f = _Fixture();
+    await tester.runAsync(() => f.init());
+    final documents = mockDocumentsDirectory(tester, reflectionTestDirectory());
+    final clipboard = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboard.add((call.arguments as Map)['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await _pumpSearch(tester, f);
+    await pumpUntilVisible(tester, _body(_old));
+    expect(tester.widget(_body(_old)), isA<Text>());
+    expect(tester.widget(_body('match gratitude')), isA<SelectableText>());
+    Finder copyIn(String body) => find.descendant(
+      of: find.ancestor(of: _body(body), matching: find.byType(Card)),
+      matching: find.byIcon(Icons.copy_outlined),
+    );
+    await tester.ensureVisible(copyIn('match gratitude'));
+    await tester.tap(copyIn('match gratitude'));
+    await tester.pump();
+    expect(clipboard, ['match gratitude']);
+
+    f.reader.pauseNextRead();
+    final release = f.reader.resume!;
+    await tester.ensureVisible(copyIn(_old));
+    await tester.runAsync(() => tester.tap(copyIn(_old)));
+    await _waitForCapture(tester, f.reader);
+    await tester.runAsync(f.deleteDay);
+    release.complete();
+    await tester.pump();
+    await pumpUntilVisible(tester, _body(_otherComment));
+    expect(_body(_old), findsNothing);
+    expect(_body(_older), findsNothing);
+    expect(_body('match gratitude'), findsOneWidget);
+    expect(_body('match memo'), findsOneWidget);
+    expect(_body('match favorite'), findsOneWidget);
+    expect(clipboard, ['match gratitude']);
+    expect(documents, isEmpty);
+  });
+
+  testWidgets('reader-only export cannot fall back to ordinary Documents', (
+    tester,
+  ) async {
+    final f = _Fixture();
+    final documents = mockDocumentsDirectory(tester, reflectionTestDirectory());
+    await tester.runAsync(() => f.init());
+    await tester.pumpWidget(_app(const Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    final before = f.snapshot();
+    final markerReads = f.markers.reads;
+    await tester.runAsync(() => AiCommentExporter.exportCsv(context, reader: f.reader));
+    expect(f.markers.reads, markerReads);
+    expect(f.snapshot(), before);
+    expect(documents, isEmpty);
+  });
 
   testWidgets('search result opening revalidates the key before navigation', (
     tester,

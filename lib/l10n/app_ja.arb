@@ -1,6 +1,6 @@
 {
   "aiCommentRegenerate": "AIコメントの再生成",
-  "aiCommentRegenerationPaused": "保存済みのAIコメントを保護するため、再生成を一時停止しています。",
+  "aiCommentRegenerationPaused": "このアプリでは保存済みのAIコメントを再生成できません。",
   "@@locale": "ja",
 
 "aiCommentError": "コメントの取得中にエラーが発生しました。\n時間をおいてもう一度お試しください。",
@@ -110,7 +110,7 @@
       "migrationGuideStep2Title": "Pro版で読み込む",
       "migrationGuideStep2Body": "「幸せ感ナビPro」をインストールし、設定 → データ移行 から、先ほどのバックアップファイルを選択して読み込みます。",
       "migrationGuideStep3Title": "AIパートナーを使いはじめる",
-      "migrationGuideStep3Body": "日次のひとこと／週次・月次のふりかえりを確認できます。必要に応じて再生成も可能です。",
+      "migrationGuideStep3Body": "保存済みの日次・週次・月次のAIコメントを確認できます。",
       "migrationGuideMoreDetails": "詳しい手順（公式サイト）",
       "migrationGuideDontShowAgain": "次回から表示しない",
       "commonNotNow": "今はしない",
@@ -535,5 +535,69 @@
     }
   },
   "aiNoBackfillCandidates": "補完できる新しいAIコメントはありません。",
-  "aiHistoryUnavailable": "現在、AIコメント履歴を確認できません。新しいコメントの生成は一時停止しています。"
+  "aiHistoryUnavailable": "現在、AIコメント履歴を確認できません。新しいコメントの生成は一時停止しています。",
+  "aiDeleteCommentTitle": "AIコメントを削除しますか？",
+  "aiDeleteCommentBody": "選択したAIコメントを削除します。\n\n一度削除すると、このアプリで復元したり、再生成したりすることはできません。\n\nご自身が入力した日々の記録や感謝の言葉、メモ、保存したお気に入りの言葉はそのまま残ります。",
+  "aiDeleteCommentAction": "削除する",
+  "aiDeleteCommentDone": "AIコメントを削除しました。",
+  "aiDeleteCommentChanged": "安全のため削除を中止しました。削除したいコメントをもう一度選択してください。",
+  "aiDeleteCommentFailed": "AIコメントを削除できませんでした。",
+  "aiDeleteCommentUnverified": "AIコメントが削除されたか確認できませんでした。",
+  "aiCopyComment": "AIコメントをコピー",
+  "aiBulkDeleteTitle": "AIコメントの一括削除",
+  "aiBulkDeleteConfirmSelected": "選択したAIコメントを削除しますか？",
+  "aiBulkDeleteConfirmAll": "すべてのAIコメントを削除しますか？",
+  "aiBulkDeleteContinue": "削除を続ける",
+  "aiBulkDeleteFinalTitle": "最終確認",
+  "aiBulkDeleteWarning": "一度削除すると、このアプリで復元したり、再生成したりすることはできません。\n\nご自身が入力した日々の記録や感謝の言葉、メモ、保存したお気に入りの言葉はそのまま残ります。",
+  "aiBulkDeleteFinalWarning": "この操作は取り消すことができません。\n\n本当に削除してもよろしいですか？",
+  "@aiBulkDeleteFinalWarning": {"placeholders": {"count": {"type": "int"}}},
+  "aiBulkDeleteHistoryUnavailable": "保存済みのAIコメントを確認できませんでした。",
+  "aiBulkDeleteTypeUnavailable": "確認できません",
+  "aiBulkDeleteTypeCount": "{kind}：{count}件",
+  "@aiBulkDeleteTypeCount": {
+    "placeholders": {
+      "kind": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiBulkDeleteTotal": "削除対象：合計{count}件",
+  "@aiBulkDeleteTotal": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiBulkDeleteFinalSelected": "選択した{count}件のAIコメントを削除します。",
+  "@aiBulkDeleteFinalSelected": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiBulkDeleteFinalAll": "保存されているすべてのAIコメント（{count}件）を削除します。",
+  "@aiBulkDeleteFinalAll": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiBulkDeleteDone": "{count}件のAIコメントを削除しました。",
+  "@aiBulkDeleteDone": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiBulkDeleteChanged": "安全のため削除を中止しました。削除したいコメントをもう一度選択してください。",
+  "aiBulkDeleteFailed": "AIコメントを削除できませんでした。",
+  "aiBulkDeleteUnverified": "AIコメントが削除されたか確認できませんでした。"
 }
