@@ -200,10 +200,10 @@ class LegacyImportService {
         SnackBar(content: Text('取り込み完了: 追加 ${summary.inserted} / 上書き ${summary.overwritten}')),
       );
       return summary;
-    } catch (e, st) {
-      debugPrint('❌ LegacyImportService.importFromFilePicker error: $e\n$st');
+    } catch (_) {
+      debugPrint('[IMPORT] legacy_import_failed');
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('取り込みに失敗しました: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('取り込みに失敗しました')));
       }
       return null;
     }
@@ -241,7 +241,6 @@ class LegacyImportService {
     // 4) ヘッダー整形
     final hdr = rows.first.map((e) => e.toString().trim()).toList();
     final normalizedHeader = _normalizeHeader(hdr);
-    debugPrint('🧭 header(normalized) = $normalizedHeader');
 
     if (managedDaily != null) {
       ImportSummary result = ImportSummary.zero();
@@ -262,7 +261,6 @@ class LegacyImportService {
     final csv = const ListToCsvConverter(eol: '\n').convert(merge.rows);
     await file.writeAsString(csv);
     await CsvLoader.loadLatestCsvData('HappinessLevelDB1_v2.csv', force: true);
-    await CsvLoader.debugDumpActiveCsv();
     return merge.report;
   }
 
@@ -325,18 +323,10 @@ class LegacyImportService {
       final g3 = normalized[16].toString().trim();
       normalized[13] = [g1, g2, g3].where((s) => s.isNotEmpty).length.toString();
 
-      // デバッグログ
-      final dateStr = normalized[0].toString();
-      // debugPrint('[MAP] $dateStr sleepEase="$vSleepEase" deep="$vDeepSleep" '
-      //     'wake="$vWakeFeel" moti="$vMoti"');
-            // 統一：thanks も出す（重複が気になるときは下の _normalizeRow 内をコメントアウト）
-      debugPrint('[MAP] $dateStr sleepEase="$vSleepEase" deep="$vDeepSleep" '
-              'wake="$vWakeFeel" moti="$vMoti" thanks="${normalized[13]}"');
-
       // 以降：上書き/追加の判定〜 mapByDate へ反映
       final date = normalized[0].toString().trim();
       if (date.isEmpty) {
-        debugPrint('⚠️ skip: empty date @row $i');
+        debugPrint('[IMPORT] invalid_date');
         continue;
       }
       if (mapByDate.containsKey(date)) {
@@ -351,9 +341,7 @@ class LegacyImportService {
         mapByDate[date] = normalized;
       }
 
-      final memo = normalized[17].toString();
-      debugPrint('🔎 $date memo="${memo.length > 40 ? memo.substring(0, 40) + '…' : memo}" '
-          'g=[$g1,$g2,$g3]');
+
     }
 // PATCH A: end
 
@@ -683,12 +671,6 @@ class LegacyImportService {
     if (idxThanksCntDest >= 0 && thanksCntVal.isNotEmpty) {
       out[idxThanksCntDest] = thanksCntVal;
     }
-
-// デバッグ（_normalizeRow 内では out[0] が日付）
-    final _dateForLog = (out.isNotEmpty ? out[0] : '').toString();
-    debugPrint('[MAP] $_dateForLog sleepEase="$sleepEaseVal" deep="$deepSleepVal" wake="$wakeFeelVal" '
-        'moti="$motiVal" thanks="$thanksCntVal" ');
-
 
     // === ★ ここから追記：感謝1/2/3を原本ヘッダーから強制上書き（数値混入の矯正） ===
 

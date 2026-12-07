@@ -3,7 +3,6 @@ import '../services/managed_app_data.dart';
 import 'package:flutter/material.dart';
 import 'navigation_screen.dart';
 import '../utils/notification_scheduler.dart';
-import '../utils/date_utils.dart';
 import 'package:my_flutter_app_pro/config/purchase_config.dart';
 import 'package:my_flutter_app_pro/services/purchase_service.dart';
 //import 'package:my_flutter_app_pro/widgets/paywall_sheet.dart';
@@ -65,9 +64,6 @@ class _HomeScreenState extends State<HomeScreen> {
       // await scheduleWeeklyReminderOnSunday();
       // await scheduleMonthlyReminderOnLastDay();
      // 週次/月次は main.dart → NotificationService/NotificationScheduler で一元管理
-
-      final existing = await loadExistingDataDates();
-      debugPrint('[DEBUG] existing dates: ${existing.map(fmtYMD).toList()}');
 
       final sp = await SharedPreferences.getInstance();
       _showProBanner = !(sp.getBool('dismiss_pro_banner') ?? false);

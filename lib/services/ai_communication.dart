@@ -3,6 +3,9 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'ai_consent.dart';
+import 'ai_local_address.dart';
+
 sealed class AiCommunicationResult {
   const AiCommunicationResult();
 }
@@ -39,6 +42,30 @@ final class AiCommunicationEmptyComment extends AiCommunicationFailure {
   const AiCommunicationEmptyComment();
 }
 
+final class AiCommunicationConsentBlocked extends AiCommunicationFailure {
+  const AiCommunicationConsentBlocked(this.reason);
+
+  final AiRequestStop reason;
+}
+
+final class AiCommunicationGenerationHeld extends AiCommunicationFailure {
+  const AiCommunicationGenerationHeld();
+}
+
+/// Revalidates the same generation observation on every transport attempt.
+final class AiGenerationSendGuard {
+  const AiGenerationSendGuard(this.validate, this.isCurrent);
+  final Future<bool> Function() validate;
+  final bool Function() isCurrent;
+  static final _zoneKey = Object();
+
+  static AiGenerationSendGuard? get current =>
+      Zone.current[_zoneKey] as AiGenerationSendGuard?;
+
+  T run<T>(T Function() action) =>
+      runZoned(action, zoneValues: {_zoneKey: this});
+}
+
 abstract final class AiCommunication {
   static const _headers = {'Content-Type': 'application/json'};
 
@@ -46,45 +73,109 @@ abstract final class AiCommunication {
     String url,
     Map<String, dynamic> body, {
     required String Function(String) formatComment,
+    AiLocalAddressSource? localAddress,
   }) async {
-    final http.Response response;
-    try {
-      response = await http
-          .post(Uri.parse(url), headers: _headers, body: jsonEncode(body))
-          .timeout(const Duration(seconds: 30));
-    } on TimeoutException {
-      return const AiCommunicationTimeout();
-    } catch (_) {
-      return const AiCommunicationNetworkError();
-    }
-    return _classify(response, formatComment);
+    return _send(
+      url,
+      body,
+      formatComment,
+      localAddress,
+      const Duration(seconds: 30),
+      0,
+    );
   }
 
   static Future<AiCommunicationResult> period(
     String url,
     Map<String, dynamic> body, {
     required String Function(String) formatComment,
+    AiLocalAddressSource? localAddress,
   }) async {
-    const retries = 2;
+    return _send(
+      url,
+      body,
+      formatComment,
+      localAddress,
+      const Duration(seconds: 12),
+      2,
+    );
+  }
+
+  static Future<AiCommunicationResult> _send(
+    String url,
+    Map<String, dynamic> body,
+    String Function(String) formatComment,
+    AiLocalAddressSource? localAddress,
+    Duration timeout,
+    int retries,
+  ) async {
+    final request = AiConsentRequest.current ?? AiConsentRequest.capture(null);
+    final guard = AiGenerationSendGuard.current;
+    if (guard == null && !request.isIsolated && request.stop == null) {
+      return const AiCommunicationGenerationHeld();
+    }
     for (var attempt = 0; ; attempt++) {
-      http.Client? client;
+      final before = request.stop;
+      if (before != null) return AiCommunicationConsentBlocked(before);
+      if (guard != null && !await guard.validate()) {
+        return const AiCommunicationGenerationHeld();
+      }
+      if (request.stop case final reason?)
+        return AiCommunicationConsentBlocked(reason);
+      void Function()? close;
+      void Function()? unsubscribe;
       try {
         final AiCommunicationResult failure;
         try {
-          client = http.Client();
+          final client = http.Client();
+          var closed = false;
+          close = () {
+            if (closed) return;
+            closed = true;
+            client.close();
+          };
+          unsubscribe = request.onInvalidated(close);
+          final encoded = jsonEncode({
+            for (final key in const ['kind', 'languageCode', 'prompt'])
+              if (body[key] case final String value) key: value,
+            if (body['aiPolicyVersion'] case final int value)
+              'aiPolicyVersion': value,
+          });
+          final beforePost = request.stop;
+          if (beforePost != null)
+            return AiCommunicationConsentBlocked(beforePost);
+          if (guard != null && !guard.isCurrent()) {
+            return const AiCommunicationGenerationHeld();
+          }
           final response = await client
-              .post(Uri.parse(url), headers: _headers, body: jsonEncode(body))
-              .timeout(const Duration(seconds: 12));
-          return _classify(response, formatComment);
+              .post(Uri.parse(url), headers: _headers, body: encoded)
+              .timeout(timeout);
+          final after = request.stop;
+          if (after != null) return AiCommunicationConsentBlocked(after);
+          final result = _classify(response, formatComment);
+          if (result is! AiCommunicationSuccess) return result;
+          final comment = await finishAiLocalAddress(
+            result.comment,
+            localAddress,
+            request,
+          );
+          if (request.stop case final reason?)
+            return AiCommunicationConsentBlocked(reason);
+          return comment == null || comment.trim().isEmpty
+              ? const AiCommunicationEmptyComment()
+              : AiCommunicationSuccess._(comment);
         } on TimeoutException {
           failure = const AiCommunicationTimeout();
         } catch (_) {
           failure = const AiCommunicationNetworkError();
         }
+        final after = request.stop;
+        if (after != null) return AiCommunicationConsentBlocked(after);
         if (attempt == retries) return failure;
         await Future<void>.delayed(Duration(milliseconds: 400 * (attempt + 1)));
       } finally {
-        client?.close();
+        unsubscribe?.call();
+        close?.call();
       }
     }
   }

@@ -13,11 +13,14 @@ import 'package:path/path.dart' as p;
 
 import 'data_file_boundary.dart';
 
+import 'ai_consent.dart';
+
 part 'ai_history_writer.dart';
 part 'ai_history_recovery.dart';
 part 'ai_history_coordinator.dart';
 part 'daily_ai_deletion.dart';
 part 'ai_history_reader.dart';
+part 'ai_generation_policy.dart';
 
 enum AiHistoryStatus {
   newUser,
@@ -72,10 +75,17 @@ AiHistoryKey? normalizeAiHistoryKey(String date, String type) {
 
 /// Witness read from independent local settings by the future writer/reader.
 class AiHistoryMarker {
-  const AiHistoryMarker({required this.managementId, required this.generation});
+  const AiHistoryMarker({
+    required this.managementId,
+    required this.generation,
+    this.policyDigest,
+    this.stateDigest,
+  });
 
   final String managementId;
   final int generation;
+  final String? policyDigest;
+  final String? stateDigest;
 }
 
 class AiHistoryInspection {
@@ -104,7 +114,9 @@ class AiHistorySnapshot {
     List<Map<String, String>> rows = const [],
     Set<AiHistoryKey> deletedKeys = const {},
     Set<AiHistoryKey> backupKeys = const {},
+    _GenerationBoundary? generationBoundary,
   }) : rows = List.unmodifiable(rows),
+       _generationBoundary = generationBoundary,
        _deletedKeys = deletedKeys,
        _backupKeys = backupKeys,
        _activeKeys = rows.map(_rowKey).toSet();
@@ -113,6 +125,8 @@ class AiHistorySnapshot {
 
   /// Eligible rows in original order, including duplicate rows and extra columns.
   final List<Map<String, String>> rows;
+  final _GenerationBoundary? _generationBoundary;
+  bool get hasGenerationBoundary => _generationBoundary != null;
   final Set<AiHistoryKey> _deletedKeys;
   final Set<AiHistoryKey> _backupKeys;
   final Set<AiHistoryKey?> _activeKeys;
@@ -153,7 +167,14 @@ AiHistoryKey? _rowKey(Map<String, String> row) =>
 
 /// Independent read-only basis for AI history. Never initializes or repairs it.
 class AiHistoryStore {
-  AiHistoryStore(this.directory) : boundary = DataFileBoundary(directory);
+  AiHistoryStore(
+    this.directory, {
+    this.generationClock,
+    this.verifiedFreshInstallation = false,
+  }) : boundary = DataFileBoundary(directory);
+
+  final DateTime Function()? generationClock;
+  final bool verifiedFreshInstallation;
 
   final DataFileBoundary boundary;
 
@@ -190,6 +211,7 @@ class AiHistoryStore {
       List<Map<String, String>> rows = const [],
       Set<AiHistoryKey> deletedKeys = const {},
       Set<AiHistoryKey> backupKeys = const {},
+      _GenerationBoundary? generationBoundary,
     }) => AiHistorySnapshot._(
       AiHistoryInspection._(
         status: status,
@@ -202,6 +224,7 @@ class AiHistoryStore {
       rows: rows,
       deletedKeys: deletedKeys,
       backupKeys: backupKeys,
+      generationBoundary: generationBoundary,
     );
 
     // Display can read a fully confirmed new side even if cleanup is pending.
@@ -250,17 +273,25 @@ class AiHistoryStore {
           (json['schemaVersion'] as int) < 1) {
         return result(AiHistoryStatus.stateCorrupt);
       }
-      if (json['schemaVersion'] != 1) {
+      if (json['schemaVersion'] != 1 && json['schemaVersion'] != 2) {
         return result(AiHistoryStatus.unsupportedSchema);
       }
       managed = _ManagedState.fromJson(json);
+      if ((json['schemaVersion'] == 2) != (managed.boundary != null)) {
+        return result(AiHistoryStatus.stateCorrupt);
+      }
     } on FormatException {
       return result(AiHistoryStatus.stateCorrupt);
     }
 
     if (marker == null ||
         marker.managementId != managed.managementId ||
-        marker.generation < 1) {
+        marker.generation < 1 ||
+        marker.policyDigest != managed.boundary?.digest ||
+        marker.stateDigest !=
+            (managed.boundary == null
+                ? null
+                : sha256.convert(state.bytes!).toString())) {
       return result(AiHistoryStatus.markerMismatch);
     }
     if (marker.generation != managed.generation) {
@@ -286,6 +317,7 @@ class AiHistoryStore {
               .toList(),
       deletedKeys: managed.deletedKeys,
       backupKeys: managed.legacyAmbiguousKeys,
+      generationBoundary: managed.boundary,
     );
   }
 
@@ -434,8 +466,16 @@ class _ManagedState {
       legacyAmbiguousKeys =
           json.containsKey('legacyAmbiguousKeys')
               ? _parseDeletedKeys(json['legacyAmbiguousKeys'])
-              : const {};
+              : const {},
+      boundary =
+          json.containsKey('generationPolicy')
+              ? _GenerationBoundary.parse(
+                json['generationPolicy'],
+                _requireInt(json['generation'], minimum: 1),
+              )
+              : null;
 
+  final _GenerationBoundary? boundary;
   final String managementId;
   final int generation;
   final int csvByteLength;

@@ -1,3 +1,5 @@
+import 'ai_consent.dart';
+import 'ai_local_address.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -27,15 +29,21 @@ final class ManagedAppData {
     this.isPro,
     this.pickCsv,
     this.shareCsv,
+    this.consent,
+    AiLocalAddressSource? localAddress,
   ) {
     writer = AiHistoryWriter(store, markers);
     daily = DailyAiDeletionService(writer);
     reader = ManagedAiHistoryReader(store, markers);
-    generation = AiHistoryGenerationService(writer, generate);
+    generation = AiHistoryGenerationService(writer, generate, consent: consent, localAddress: localAddress);
   }
 
   static Future<ManagedAppData> forTesting({
     required Directory directory,
+    bool enforceGenerationPolicy = true,
+    bool verifiedFreshInstallation = false,
+    AiConsentService? consent,
+    AiLocalAddressSource? localAddress,
     required AiHistoryMarkerStore markers,
     required AiHistoryGenerate generate,
     required DateTime Function() now,
@@ -45,6 +53,9 @@ final class ManagedAppData {
   }) async {
     if (!kDebugMode) {
       throw UnsupportedError('Synthetic managed data requires a debug build');
+    }
+    if (consent != null && !consent.usesIsolatedStore) {
+      throw ArgumentError('An isolated consent owner is required');
     }
     final root = await Directory.systemTemp.resolveSymbolicLinks();
     final target =
@@ -61,16 +72,22 @@ final class ManagedAppData {
     }
     LegacyDataBoundary.claimCanonicalArea(target);
     return ManagedAppData._(
-      AiHistoryStore(Directory(target)),
+      AiHistoryStore(Directory(target),
+        generationClock: enforceGenerationPolicy ? now : null,
+        verifiedFreshInstallation: verifiedFreshInstallation,
+      ),
       markers,
       generate,
       now,
       isPro,
       pickCsv,
       shareCsv,
+      consent,
+      localAddress,
     );
   }
 
+  final AiConsentService? consent;
   final AiHistoryStore store;
   final AiHistoryMarkerStore markers;
   final AiHistoryGenerate generate;
@@ -100,6 +117,9 @@ final class ManagedAppData {
       // Resolve daily-side evidence first; the generation service owns the
       // single AI journal recovery and initialization pass.
       final deletion = await daily.reconcileAfterRestart(recoverAi: false);
+      if (deletion.daily == DailyDeletionStatus.unknown) return false;
+      final status = await generation.start();
+      if (status != AiHistoryCommitStatus.committed) return false;
       if ((await daily.listRestorePoints()).isEmpty) {
         await daily.saveDaily(
           (_) => encodeDaily([CsvLoader.header]),
@@ -107,9 +127,6 @@ final class ManagedAppData {
           missingOnly: true,
         );
       }
-      if (deletion.daily == DailyDeletionStatus.unknown) return false;
-      final status = await generation.start();
-      if (status != AiHistoryCommitStatus.committed) return false;
       final verified = await daily.inspectPendingDeletion();
       return verified.daily != DailyDeletionStatus.unknown &&
           verified.ai != LinkedAiDeletionStatus.unknown;
@@ -124,9 +141,27 @@ final class ManagedAppData {
     Future<AiHistoryGenerationResult> Function(AiHistoryGenerationService)
     action, {
     bool Function()? canStart,
-  }) async {
+  }) => generation.withRequest(() async {
     if (!isPro() || !await start() || canStart?.call() == false) return null;
     return action(generation);
+  });
+
+  Future<AiGenerationEligibility> generationEligibility(String day, String type) =>
+      writer.generationEligibility(day, type);
+
+  Future<({List<DateTime> dates, bool held, bool unavailable})> planBackfill(String type) async {
+    final rows = await loadDaily();
+    final dates = <DateTime>[];
+    var held = false;
+    var unavailable = false;
+    for (final day in aiHistoryBackfillDates(rows, type)) {
+      final key = '${day.year.toString().padLeft(4, '0')}/${day.month.toString().padLeft(2, '0')}/${day.day.toString().padLeft(2, '0')}';
+      final result = await writer.generationEligibility(key, type);
+      held |= result == AiGenerationEligibility.held;
+      unavailable |= result == AiGenerationEligibility.unavailable;
+      if (result == AiGenerationEligibility.allowed) dates.add(day);
+    }
+    return (dates: dates, held: held, unavailable: unavailable);
   }
 
   Future<int> backfill(
@@ -134,10 +169,10 @@ final class ManagedAppData {
     Iterable<DateTime> dates, {
     bool Function()? canStart,
     void Function(AiHistoryGenerationResult)? onResult,
-  }) async =>
+  }) => generation.withRequest(() async =>
       isPro() && await start() && canStart?.call() != false
           ? generation.backfill(type, dates, onResult: onResult)
-          : 0;
+          : 0);
 
   Future<DailyWriteResult> importDaily(List<int> bytes) {
     final rows = decodeDaily(bytes);

@@ -1,3 +1,4 @@
+import 'support/ai_consent_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -1111,7 +1112,7 @@ void main() {
       final ticket = (await writer.prepareGeneration('2024-2-3', ' DAILY '))!;
       final response = Completer<AppendAiHistoryRow>();
       final save = response.future.then(
-        (row) => writer.commitGenerated(ticket, row),
+        (row) => writer.commitFixtureGenerated(ticket, row),
       );
       expect(
         await fixture.writer.commitMutation(
@@ -1135,11 +1136,11 @@ void main() {
       final second = (await writer.prepareGeneration('2024/02/03', 'daily'))!;
       final other = (await writer.prepareGeneration('2024/02/04', 'daily'))!;
       expect(
-        await writer.commitGenerated(other, _append('2024/02/04')),
+        await writer.commitFixtureGenerated(other, _append('2024/02/04')),
         AiHistoryCommitStatus.committed,
       );
       expect(
-        await writer.commitGenerated(
+        await writer.commitFixtureGenerated(
           second,
           AppendAiHistoryRow({
             'date': '2024/02/03',
@@ -1150,7 +1151,7 @@ void main() {
         AiHistoryCommitStatus.committed,
       );
       expect(
-        await writer.commitGenerated(first, _append('2024/02/03')),
+        await writer.commitFixtureGenerated(first, _append('2024/02/03')),
         AiHistoryCommitStatus.blocked,
       );
       expect((await fixture.read()).rows.last['comment'], 'Arrived first');
@@ -1167,11 +1168,11 @@ void main() {
       final ticket =
           (await fixture.writer.prepareGeneration('2024/02/03', 'daily'))!;
       expect(
-        await other.writer.commitGenerated(ticket, _append('2024/02/03')),
+        await other.writer.commitFixtureGenerated(ticket, _append('2024/02/03')),
         AiHistoryCommitStatus.blocked,
       );
       expect(
-        await fixture.writer.commitGenerated(ticket, _append('2024/02/04')),
+        await fixture.writer.commitFixtureGenerated(ticket, _append('2024/02/04')),
         AiHistoryCommitStatus.blocked,
       );
     },
@@ -1343,7 +1344,7 @@ void main() {
       }
       fixture.markers.value = replacement.markers.value;
       expect(
-        await fixture.writer.commitGenerated(ticket, _append('2024/02/03')),
+        await fixture.writer.commitFixtureGenerated(ticket, _append('2024/02/03')),
         AiHistoryCommitStatus.blocked,
       );
       expect(
@@ -1436,7 +1437,7 @@ void _replacementTests() {
         final ticket = await _ticket(f, type);
         expect(f.files(), before);
         expect(
-          await f.writer.commitReplacement(ticket, '再生成 "合成"\r\n次の行'),
+          await f.writer.commitFixtureReplacement(ticket, '再生成 "合成"\r\n次の行'),
           AiHistoryCommitStatus.committed,
         );
         // readAsString strips a BOM; compare bytes as well.
@@ -1456,7 +1457,7 @@ void _replacementTests() {
         );
         final after = f.files();
         expect(
-          await f.writer.commitReplacement(ticket, 'stale'),
+          await f.writer.commitFixtureReplacement(ticket, 'stale'),
           AiHistoryCommitStatus.blocked,
         );
         expect(f.files(), after);
@@ -1473,12 +1474,12 @@ void _replacementTests() {
         final ticket = await _ticket(f);
         final before = f.files();
         expect(
-          await f.writer.commitReplacement(ticket, invalid),
+          await f.writer.commitFixtureReplacement(ticket, invalid),
           AiHistoryCommitStatus.blocked,
         );
         expect(f.files(), before);
         expect(
-          await f.writer.commitReplacement(ticket, 'cannot reuse'),
+          await f.writer.commitFixtureReplacement(ticket, 'cannot reuse'),
           AiHistoryCommitStatus.blocked,
         );
       },
@@ -1496,17 +1497,17 @@ void _replacementTests() {
         AiHistoryCommitStatus.committed,
       );
       expect(
-        await f.writer.commitReplacement(initial, 'first'),
+        await f.writer.commitFixtureReplacement(initial, 'first'),
         AiHistoryCommitStatus.committed,
       );
       final stale = await _ticket(f);
       final current = await _ticket(f);
       expect(
-        await f.writer.commitReplacement(current, 'first'),
+        await f.writer.commitFixtureReplacement(current, 'first'),
         AiHistoryCommitStatus.committed,
       );
       expect(
-        await f.writer.commitReplacement(stale, 'late result'),
+        await f.writer.commitFixtureReplacement(stale, 'late result'),
         AiHistoryCommitStatus.blocked,
       );
       expect(
@@ -1538,7 +1539,7 @@ void _replacementTests() {
       );
       final before = f.files();
       expect(
-        await f.writer.commitReplacement(ticket, 'late result'),
+        await f.writer.commitFixtureReplacement(ticket, 'late result'),
         AiHistoryCommitStatus.blocked,
       );
       expect(await f.writer.prepareReplacement('2024/02/01', 'daily'), isNull);
@@ -1561,7 +1562,7 @@ void _replacementTests() {
       final held = f.files();
       expect(await f.writer.prepareReplacement('2024/02/02', 'daily'), isNull);
       expect(
-        await f.writer.commitReplacement(ticket, 'blocked'),
+        await f.writer.commitFixtureReplacement(ticket, 'blocked'),
         AiHistoryCommitStatus.blocked,
       );
       expect(f.files(), held);
@@ -1582,7 +1583,7 @@ void _replacementTests() {
     final before = f.files();
     final otherBefore = other.files();
     expect(
-      await other.writer.commitReplacement(ticket, 'wrong area'),
+      await other.writer.commitFixtureReplacement(ticket, 'wrong area'),
       AiHistoryCommitStatus.blocked,
     );
     expect(other.files(), otherBefore);
@@ -1592,7 +1593,7 @@ void _replacementTests() {
       isTrue,
     );
     expect(
-      await f.writer.commitReplacement(ticket, 'old owner'),
+      await f.writer.commitFixtureReplacement(ticket, 'old owner'),
       AiHistoryCommitStatus.blocked,
     );
     expect(f.files(), before);
@@ -1643,7 +1644,7 @@ void _replacementTests() {
             f,
             fault,
             operation:
-                (writer) => writer.commitReplacement(ticket, 'candidate'),
+                (writer) => writer.commitFixtureReplacement(ticket, 'candidate'),
           ),
           outcome,
         );
@@ -1670,7 +1671,7 @@ void _replacementTests() {
               : AiHistoryCommitStatus.recoveryRequired,
         );
         expect(
-          await f.writer.commitReplacement(unrelated, 'other target'),
+          await f.writer.commitFixtureReplacement(unrelated, 'other target'),
           recovered == AiHistoryCommitStatus.noPendingOperation
               ? AiHistoryCommitStatus.committed
               : AiHistoryCommitStatus.blocked,
@@ -1699,7 +1700,7 @@ void _replacementTests() {
         await _faulted(
           f,
           _Fault.journalDelete,
-          operation: (writer) => writer.commitReplacement(ticket, 'candidate'),
+          operation: (writer) => writer.commitFixtureReplacement(ticket, 'candidate'),
         ),
         AiHistoryCommitStatus.committedPendingCleanup,
       );
@@ -1732,7 +1733,7 @@ void _replacementTests() {
       await _replacementFixture(f);
       final ticket = await _ticket(f);
       final barrier = _WriteBarrier()..pauseNextMarkerWrite(f);
-      final commit = f.writer.commitReplacement(ticket, 'reply lost');
+      final commit = f.writer.commitFixtureReplacement(ticket, 'reply lost');
       await barrier.reached.future;
       try {
         await expectLater(
@@ -1749,7 +1750,7 @@ void _replacementTests() {
       );
       final before = f.files();
       expect(
-        await f.writer.commitReplacement(ticket, 'duplicate'),
+        await f.writer.commitFixtureReplacement(ticket, 'duplicate'),
         AiHistoryCommitStatus.blocked,
       );
       expect(f.files(), before);

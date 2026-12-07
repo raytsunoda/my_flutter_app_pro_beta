@@ -25,6 +25,14 @@ class PreferencesAiHistoryMarkerStore implements AiHistoryMarkerStore {
     return AiHistoryMarker(
       managementId: _requireId(json['managementId']),
       generation: _requireInt(json['generation'], minimum: 1),
+      policyDigest:
+          json['policyDigest'] == null
+              ? null
+              : _requireDigest(json['policyDigest']),
+      stateDigest:
+          json['stateDigest'] == null
+              ? null
+              : _requireDigest(json['stateDigest']),
     );
   }
 
@@ -57,6 +65,10 @@ final class DeleteAiHistoryKeys extends AiHistoryMutation {
   DeleteAiHistoryKeys(Iterable<AiHistoryKey> keys)
     : keys = Set.unmodifiable(keys);
   final Set<AiHistoryKey> keys;
+}
+
+final class _InstallGenerationBoundary extends AiHistoryMutation {
+  const _InstallGenerationBoundary();
 }
 
 final class _ReplaceAiHistoryComment extends AiHistoryMutation {
@@ -95,6 +107,9 @@ class AiHistoryWriter {
   Future<AiHistoryCommitStatus> initialize() =>
       _dispatch(const _HistoryRequest(_HistoryOperation.initialize));
 
+  Future<AiHistoryCommitStatus> installGenerationBoundary() =>
+      commitMutation(const _InstallGenerationBoundary());
+
   Future<AiHistoryCommitStatus> recoverPendingCommit() =>
       _dispatch(const _HistoryRequest(_HistoryOperation.recover));
 
@@ -126,6 +141,56 @@ class AiHistoryWriter {
   ) => _dispatch(
     _HistoryRequest(_HistoryOperation.mutate, mutation: row, ticket: ticket),
   );
+
+  Future<bool> validateGeneration(AiHistoryGenerationTicket ticket) =>
+      _dispatch(
+        _HistoryRequest(_HistoryOperation.validateGeneration, ticket: ticket),
+      );
+
+  Future<bool Function()> generationFence(
+    AiHistoryGenerationTicket ticket,
+  ) async {
+    final local = (await _HistoryCoordinator.resolve(this)).local;
+    final dailyRevision = local?._dailyRevision;
+    return () =>
+        local != null &&
+        local._dailyRevision == dailyRevision &&
+        (ticket._inputId == null ||
+            local._generationRevision == ticket._policyRevision);
+  }
+
+  Future<AiGenerationEligibility> generationEligibility(
+    String date,
+    String type,
+  ) async {
+    final snapshot = await readSnapshot();
+    if (snapshot.inspection.status != AiHistoryStatus.managed) {
+      return AiGenerationEligibility.unavailable;
+    }
+    final key = normalizeAiHistoryKey(date, type);
+    if (key == null) return AiGenerationEligibility.notReady;
+    final status = snapshot.classifyKey(key.date, key.type);
+    if (status == AiHistoryKeyStatus.saved)
+      return AiGenerationEligibility.saved;
+    if (status == AiHistoryKeyStatus.legacyBackupOnly) {
+      return AiGenerationEligibility.held;
+    }
+    if (status != AiHistoryKeyStatus.missing) {
+      return AiGenerationEligibility.notReady;
+    }
+    if (store.generationClock != null) {
+      final boundary = snapshot._generationBoundary;
+      if (boundary == null || boundary.futureConflict) {
+        return AiGenerationEligibility.unavailable;
+      }
+      if (!_withinGenerationBoundary(boundary, key)) {
+        return AiGenerationEligibility.held;
+      }
+    }
+    return await prepareGeneration(key.date, key.type) == null
+        ? AiGenerationEligibility.notReady
+        : AiGenerationEligibility.allowed;
+  }
 
   Future<AiHistoryReplacementTicket?> prepareReplacement(
     String date,
@@ -179,7 +244,21 @@ class AiHistoryWriter {
   );
 
   Future<T> _dispatch<T>(_HistoryRequest request) async {
+    final generated =
+        request.operation == _HistoryOperation.mutate &&
+        (request.ticket != null || request.replacement != null);
+    final authorization = AiConsentRequest.current;
+    if (generated &&
+        (authorization == null ||
+            authorization.stop != null ||
+            store.generationClock == null &&
+                (!authorization.isIsolated || !kDebugMode))) {
+      return AiHistoryCommitStatus.blocked as T;
+    }
     final endpoint = await _HistoryCoordinator.resolve(this);
+    if (generated && endpoint.local == null) {
+      return AiHistoryCommitStatus.blocked as T;
+    }
     return (await endpoint.run(this, request)) as T;
   }
 
@@ -196,6 +275,11 @@ class AiHistoryWriter {
     onVerified,
     required String area,
   }) async {
+    final authorization =
+        mutation is AppendAiHistoryRow || mutation is _ReplaceAiHistoryComment
+            ? AiConsentRequest.current
+            : null;
+    if (authorization?.stop != null) return AiHistoryCommitStatus.blocked;
     final effectiveMutation = switch (mutation) {
       DeleteAiHistoryKey(:final date, :final type) => DeleteAiHistoryKeys([
         (date: date, type: type),
@@ -228,6 +312,22 @@ class AiHistoryWriter {
 
       final oldCsv = before[AiHistoryStore.mainFile]!.bytes;
       final oldState = before[AiHistoryStore.stateFile]!.bytes;
+      var policy = snapshot._generationBoundary;
+      if (mutation is _InstallGenerationBoundary && policy != null) {
+        return AiHistoryCommitStatus.committed;
+      }
+      if (store.generationClock != null &&
+          policy == null &&
+          (initializes || mutation is _InstallGenerationBoundary)) {
+        policy = await _deriveGenerationBoundary(
+          store,
+          snapshot,
+          (marker?.generation ?? 0) + 1,
+        );
+      }
+      if (mutation is _InstallGenerationBoundary && policy == null) {
+        return AiHistoryCommitStatus.blocked;
+      }
       final id = replacement?.operationId ?? _operationId();
       final current = oldCsv ?? utf8.encode(_header);
       final sourceRows = _parseRows(utf8.decode(current));
@@ -252,6 +352,7 @@ class AiHistoryWriter {
       final List<Map<String, String>> expectedRows;
       switch (effectiveMutation) {
         case null:
+        case _InstallGenerationBoundary():
           nextCsv = current;
           expectedRows = sourceRows;
         case AppendAiHistoryRow(:final row):
@@ -262,6 +363,14 @@ class AiHistoryWriter {
           if (key == null ||
               snapshot.classifyKey(key.date, key.type) !=
                   AiHistoryKeyStatus.missing) {
+            return AiHistoryCommitStatus.blocked;
+          }
+          if ((store.generationClock != null || policy != null) &&
+              (store.generationClock == null ||
+                  ticket == null ||
+                  ticket._inputId == null ||
+                  (await _eligibleInput(store, snapshot, key))?.id !=
+                      ticket._inputId)) {
             return AiHistoryCommitStatus.blocked;
           }
           if (ticket != null &&
@@ -296,7 +405,8 @@ class AiHistoryWriter {
           ];
           expectedRows = [...sourceRows, _parseRow(header, cells)];
         case _ReplaceAiHistoryComment(:final comment):
-          if (replacement == null ||
+          if (policy != null ||
+              replacement == null ||
               replacement.managementId != marker?.managementId ||
               replacement.generation > (marker?.generation ?? 0) ||
               comment.trim().isEmpty ||
@@ -347,14 +457,16 @@ class AiHistoryWriter {
         return AiHistoryCommitStatus.failedBeforeReplacement;
       }
 
-      final nextMarker = AiHistoryMarker(
+      var nextMarker = AiHistoryMarker(
+        policyDigest: policy?.digest,
         managementId: marker?.managementId ?? id,
         generation: (marker?.generation ?? 0) + 1,
       );
       final nextState = utf8.encode(
         jsonEncode({
-          'schemaVersion': 1,
+          'schemaVersion': policy == null ? 1 : 2,
           ..._markerJson(nextMarker),
+          if (policy != null) 'generationPolicy': policy.toJson(),
           'csvByteLength': nextCsv.length,
           'csvSha256': sha256.convert(nextCsv).toString(),
           'legacyAmbiguousKeys': [
@@ -366,6 +478,14 @@ class AiHistoryWriter {
         }),
       );
       _ManagedState.fromJson(_decodeState(nextState));
+      if (policy != null) {
+        nextMarker = AiHistoryMarker(
+          managementId: nextMarker.managementId,
+          generation: nextMarker.generation,
+          policyDigest: nextMarker.policyDigest,
+          stateDigest: sha256.convert(nextState).toString(),
+        );
+      }
 
       Future<File> stage(String role, List<int> bytes) async {
         final file = _file('.ai-history-$id-$role');
@@ -397,6 +517,7 @@ class AiHistoryWriter {
             null => 'initialize',
             AppendAiHistoryRow() => 'append',
             _ReplaceAiHistoryComment() => 'replaceComment',
+            _InstallGenerationBoundary() => 'generationBoundary',
             DeleteAiHistoryKey() || DeleteAiHistoryKeys() => 'delete',
           },
           'old': {
@@ -415,6 +536,7 @@ class AiHistoryWriter {
 
       if (!await _matchesInputs(before, marker))
         return AiHistoryCommitStatus.blocked;
+      if (authorization?.stop != null) return AiHistoryCommitStatus.blocked;
       publishingJournal = true;
       try {
         await journalCandidate.rename(_file(AiHistoryStore.pendingFile).path);
@@ -438,6 +560,17 @@ class AiHistoryWriter {
         return AiHistoryCommitStatus.recoveryRequired;
       }
 
+      if (authorization?.stop != null) {
+        final rollback = await _AiHistoryRecovery(this).recover();
+        journalCleared =
+            rollback == AiHistoryCommitStatus.failedBeforeReplacement;
+        return journalCleared
+            ? AiHistoryCommitStatus.blocked
+            : AiHistoryCommitStatus.recoveryRequired;
+      }
+      // Dispatch of the first managed replacement is the point of no return.
+      // A withdrawal before dispatch rolls back the all-old journal above.
+      // After dispatch, complete or recover the already-started transaction.
       if (initializes) await _writeVerifiedMarker(nextMarker);
       await csvReplacement?.rename(_file(AiHistoryStore.mainFile).path);
       await stateReplacement.rename(_file(AiHistoryStore.stateFile).path);
@@ -528,10 +661,15 @@ class AiHistoryWriter {
 Map<String, Object> _markerJson(AiHistoryMarker marker) => {
   'managementId': marker.managementId,
   'generation': marker.generation,
+  if (marker.policyDigest != null) 'policyDigest': marker.policyDigest!,
+  if (marker.stateDigest != null) 'stateDigest': marker.stateDigest!,
 };
 
 bool _sameMarker(AiHistoryMarker? a, AiHistoryMarker? b) =>
-    a?.managementId == b?.managementId && a?.generation == b?.generation;
+    a?.managementId == b?.managementId &&
+    a?.generation == b?.generation &&
+    a?.policyDigest == b?.policyDigest &&
+    a?.stateDigest == b?.stateDigest;
 
 String _operationId() {
   final random = Random.secure();

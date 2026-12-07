@@ -8,12 +8,16 @@ final class AiHistoryGenerationTicket {
     this.key,
     this.managementId,
     this.generation,
+    this._inputId,
+    this._policyRevision,
   );
 
   final String _area;
   final AiHistoryKey key;
   final String managementId;
   final int generation;
+  final String? _inputId;
+  final int _policyRevision;
 }
 
 /// A one-use observation of a single saved row. No lock is held by the caller.
@@ -46,6 +50,7 @@ enum _HistoryOperation {
   prepareReplacement,
   reconcileReplacement,
   inspectReplacement,
+  validateGeneration,
 }
 
 final class _HistoryRequest {
@@ -108,6 +113,7 @@ final class _HistoryCoordinator {
   Future<void> _tail = Future.value();
   bool _needsRecovery = false;
   int _dailyRevision = 0;
+  int _generationRevision = 0;
   final _ownerId = _operationId();
   final _replacements = <AiHistoryKey, String>{};
   // Keep historical proof separately from the lifetime of a visible row.
@@ -202,7 +208,8 @@ final class _HistoryCoordinator {
           request.operation != _HistoryOperation.prepare &&
           request.operation != _HistoryOperation.prepareReplacement &&
           request.operation != _HistoryOperation.reconcileReplacement &&
-          request.operation != _HistoryOperation.inspectReplacement,
+          request.operation != _HistoryOperation.inspectReplacement &&
+          request.operation != _HistoryOperation.validateGeneration,
     );
   }
 
@@ -232,23 +239,44 @@ final class _HistoryCoordinator {
     switch (request.operation) {
       case _HistoryOperation.read:
         return writer.store.readSnapshot(marker: await writer.markers.read());
+      case _HistoryOperation.validateGeneration:
       case _HistoryOperation.prepare:
-        if (_needsRecovery) return null;
+        final validating =
+            request.operation == _HistoryOperation.validateGeneration;
+        final ticket = request.ticket;
+        Object? rejected() => validating ? false : null;
+        if (_needsRecovery) return rejected();
         final snapshot = await writer.store.readSnapshot(
           marker: await writer.markers.read(),
         );
-        final key = request.key!;
-        if (await _deletionHolds(writer.store, key)) return null;
+        final key = request.key ?? ticket!.key;
+        if (await _deletionHolds(writer.store, key)) return rejected();
         if (snapshot.inspection.status != AiHistoryStatus.managed ||
             snapshot.classifyKey(key.date, key.type) !=
                 AiHistoryKeyStatus.missing) {
-          return null;
+          return rejected();
+        }
+        final enforce =
+            writer.store.generationClock != null ||
+            snapshot.hasGenerationBoundary;
+        final proof =
+            !enforce || writer.store.generationClock == null
+                ? null
+                : await _eligibleInput(writer.store, snapshot, key);
+        if (enforce && proof == null) return rejected();
+        if (validating) {
+          return ticket!.managementId == snapshot.inspection.managementId &&
+              ticket._area == area &&
+              ticket._inputId == proof?.id &&
+              (!enforce || ticket._policyRevision == _generationRevision);
         }
         return AiHistoryGenerationTicket._(
           area,
           key,
           snapshot.inspection.managementId!,
           snapshot.inspection.generation!,
+          proof?.id,
+          _generationRevision,
         );
       case _HistoryOperation.prepareReplacement:
         if (_needsRecovery) return null;
@@ -282,6 +310,7 @@ final class _HistoryCoordinator {
       case _HistoryOperation.inspectReplacement:
         return _inspectReplacement(writer, request.replacement!);
       case _HistoryOperation.recover:
+        _generationRevision++;
         final journal = await _pendingReplacement(writer);
         final outcome = await _AiHistoryRecovery(writer).recover();
         // Startup may only verify that there is no journal while other keys
@@ -308,7 +337,16 @@ final class _HistoryCoordinator {
         return outcome;
       case _HistoryOperation.initialize:
       case _HistoryOperation.mutate:
+        if (request.ticket?._inputId != null &&
+            request.ticket!._policyRevision != _generationRevision) {
+          return AiHistoryCommitStatus.blocked;
+        }
         if (_needsRecovery) return AiHistoryCommitStatus.blocked;
+        final authorization = AiConsentRequest.current;
+        if ((request.ticket != null || request.replacement != null) &&
+            (authorization == null || authorization.stop != null)) {
+          return AiHistoryCommitStatus.blocked;
+        }
         final mutation = request.mutation;
         switch (mutation) {
           case AppendAiHistoryRow(:final row):
@@ -341,9 +379,11 @@ final class _HistoryCoordinator {
             if (await _deletionHolds(writer.store, ticket.key)) {
               return AiHistoryCommitStatus.blocked;
             }
+          case _InstallGenerationBoundary():
           case null:
             _forgetReplacementContinuity();
         }
+        _generationRevision++;
         _HistoryJournal? replacementJournal;
         String? replacementFingerprint;
         final outcome = await writer._commit(

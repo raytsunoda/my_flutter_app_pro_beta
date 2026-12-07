@@ -300,7 +300,8 @@ void main() {
   });
 
   for (final (options, status) in <(Map<String, Object?>, AiHistoryStatus)>[
-    ({'schemaVersion': 2}, AiHistoryStatus.unsupportedSchema),
+    ({'schemaVersion': 3}, AiHistoryStatus.unsupportedSchema),
+    ({'schemaVersion': 2}, AiHistoryStatus.stateCorrupt),
     ({'schemaVersion': '1'}, AiHistoryStatus.stateCorrupt),
     ({'generation': 0}, AiHistoryStatus.stateCorrupt),
     ({'generation': 3}, AiHistoryStatus.generationMismatch),

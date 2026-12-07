@@ -1,3 +1,4 @@
+import 'services/ai_consent.dart';
 // lib/main.dart
 import 'dart:async';
 import 'package:flutter/foundation.dart';
@@ -45,10 +46,10 @@ Future<void> main() async {
   // .env は存在しない環境もあるので任意読み込み（無ければ無視）
   try {
     await dotenv.load(fileName: ".env");
-  } catch (e) {
+  } catch (_) {
     // 起動を止めない（ログだけ）
     // ignore: avoid_print
-    print("[dotenv] .env 読み込みスキップ/失敗: $e");
+    debugPrint("[dotenv] load_skipped_or_failed");
   }
   // ←ココに追加
   debugPrint('[boot] ENABLED=${PurchaseConfig.ENABLED}, DEV_FORCE_PRO=${PurchaseConfig.DEV_FORCE_PRO}');
@@ -83,6 +84,14 @@ Future<void> main() async {
 
 
   await AppThemeController.instance.load();
+  try {
+    final preferences = await SharedPreferences.getInstance();
+    final consent = AiConsentService(PreferencesAiConsentStore(preferences));
+    await consent.initialize();
+    AiConsentRequest.bindNormal(consent);
+  } catch (_) {
+    // No configured consent owner means no AI requests can start.
+  }
   runApp(MyApp(navigatorKey: notificationNavigatorKey));
 
   // WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -149,11 +158,13 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
       final managed = widget.managedData;
       if (managed != null) {
-        await managed.start();
-        if (!mounted) return;
-        await managed.withGeneration((service) =>
-          service.ensurePreviousMonth(managed.now()),
-        );
+        await managed.generation.withRequest(() async {
+          await managed.start();
+          if (!mounted) return;
+          await managed.withGeneration(
+            (service) => service.ensurePreviousMonth(managed.now()),
+          );
+        });
         return;
       }
 
@@ -169,9 +180,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
               '[boot] previous monthly ensure '
               'saved=$saved',
             );
-          }).catchError((Object error, StackTrace stackTrace) {
-            debugPrint('[boot] previous monthly ensure failed: $error');
-            debugPrintStack(stackTrace: stackTrace);
+          }).catchError((Object _, StackTrace __) {
+            debugPrint('[boot] previous_month_ensure_failed');
           }),
         );
       }

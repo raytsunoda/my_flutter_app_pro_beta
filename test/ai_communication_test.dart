@@ -1,3 +1,4 @@
+import 'support/ai_consent_fixture.dart';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -67,7 +68,7 @@ void main() {
       );
       for (final request in [AiCommunication.daily, AiCommunication.period]) {
         final requests = <http.Request>[];
-        final result = await http.runWithClient(
+        final result = await runWithTestAiClient(
           () => request(_url, {'kind': 'synthetic'}, formatComment: _identity),
           () => MockClient((request) async {
             requests.add(request);
@@ -96,7 +97,7 @@ void main() {
     test('HTTP $status with body $body is never retried', () async {
       for (final request in [AiCommunication.daily, AiCommunication.period]) {
         var sends = 0;
-        final result = await http.runWithClient(
+        final result = await runWithTestAiClient(
           () => request(
             _url,
             {},
@@ -127,7 +128,7 @@ void main() {
   test('formatting runs once and its empty result is rejected', () async {
     for (final request in [AiCommunication.daily, AiCommunication.period]) {
       var calls = 0;
-      final result = await http.runWithClient(
+      final result = await runWithTestAiClient(
         () => request(
           _url,
           {},
@@ -149,7 +150,7 @@ void main() {
   for (final lastTimesOut in [false, true]) {
     testWidgets('daily sends once, timeout=$lastTimesOut', (tester) async {
       var sends = 0;
-      final result = http.runWithClient(
+      final result = runWithTestAiClient(
         () => AiCommunication.daily(_url, {
           'kind': 'daily',
         }, formatComment: _identity),
@@ -187,7 +188,7 @@ void main() {
         '$kind retries at 400/800 ms and reports final failure timeout=$lastTimesOut',
         (tester) async {
           var sends = 0;
-          final result = http.runWithClient(
+          final result = runWithTestAiClient(
             () => AiCommunication.period(_url, {
               'kind': kind,
             }, formatComment: _identity),

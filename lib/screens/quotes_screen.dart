@@ -141,16 +141,13 @@ class _QuotesScreenState extends State<QuotesScreen> {
         _isLoading = false;
       });
 
-      debugPrint('🟣 quotes isRestart=$isRestart, isLowSleep=$isLowSleep, isLowMood=$isLowMood');
-      debugPrint('🟢 quotes selected use_when pool = ${_quotes.map((e) => e['use_when']).toList()}');
-      debugPrint('🟢 quotes selected ids pool = ${_quotes.map((e) => e['id']).toList()}');
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
-        _loadError = e.toString();
+        _loadError = AppLocalizations.of(context).reflectionSearchLoadFailedBody;
         _isLoading = false;
       });
-      debugPrint('❌ quotes.csv load failed: $e');
+      debugPrint('[QUOTES] load_failed');
     }
   }
 
@@ -217,10 +214,6 @@ class _QuotesScreenState extends State<QuotesScreen> {
       _selectPage(_currentIndex);
     });
 
-    debugPrint('🟢 quotes displayed ids = ${_displayQuotes.map((e) => e['id']).toList()}');
-    debugPrint('🟢 quotes displayed categories = ${_displayQuotes.map((e) => e['category']).toList()}');
-    debugPrint('🟢 quotes displayed tone = ${_displayQuotes.map((e) => e['tone']).toList()}');
-    debugPrint('🟢 quotes displayed use_when = ${_displayQuotes.map((e) => e['use_when']).toList()}');
   }
 
   void _selectPage(int start) {

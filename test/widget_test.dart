@@ -44,6 +44,7 @@ void main() {
       );
       await pumpUntilVisible(tester, find.text('v1.0.0 (1)'));
       expect(find.text('Happiness Navi Pro AI'), findsOneWidget);
+      expect(directoryCalls, isEmpty);
       final menu = find.text('Start tracking and reflecting');
       await tester.ensureVisible(menu);
       await tester.tap(menu);
@@ -62,7 +63,7 @@ void main() {
       await tester.enterText(find.byType(TextField), 'fixture');
       await tester.pumpAndSettle();
       expect(find.text('1 result'), findsOneWidget);
-      expect(directoryCalls, hasLength(2));
+      expect(directoryCalls, ['getApplicationDocumentsDirectory']);
 
       await tester.pageBack();
       await tester.pumpAndSettle();

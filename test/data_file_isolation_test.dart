@@ -169,6 +169,7 @@ void main() {
           );
           if (managed) {
             final data = await ManagedAppData.forTesting(
+      enforceGenerationPolicy: false,
               directory: dir,
               markers: _Markers(),
               generate: (_) async => throw StateError('unexpected generation'),
@@ -244,6 +245,7 @@ void main() {
       final navigator = GlobalKey<NavigatorState>();
       await tester.runAsync(() async {
         final data = await ManagedAppData.forTesting(
+      enforceGenerationPolicy: false,
           directory: area,
           markers: _Markers(),
           generate: (_) async => null,
@@ -326,6 +328,7 @@ void main() {
             ]),
           );
           final data = await ManagedAppData.forTesting(
+      enforceGenerationPolicy: false,
             directory: directory,
             markers: _Markers(),
             now: () => today,
@@ -481,6 +484,7 @@ void main() {
             'date,type,comment\n2024/02/01,daily,scope comment\n',
           );
           data = await ManagedAppData.forTesting(
+      enforceGenerationPolicy: false,
             directory: area,
             markers: _Markers(),
             now: () => DateTime(2024, 2, 1),
@@ -570,7 +574,7 @@ void main() {
           } else {
             await pumpUntilVisible(
               tester,
-              find.text(l10n.aiResultSaveUnverified),
+              find.text(l10n.aiHistoryUnavailable),
             );
           }
           if (mode == 'resolved' && page is OneDayView) {
@@ -627,6 +631,7 @@ void main() {
           ]),
         );
         final data = await ManagedAppData.forTesting(
+      enforceGenerationPolicy: false,
           directory: area,
           markers: markers,
           now: () => DateTime(2024, 2, 1),
@@ -934,6 +939,7 @@ void main() {
     final outside = reflectionTestDirectory();
     final markers = _Markers();
     Future<ManagedAppData> compose(Directory area) => ManagedAppData.forTesting(
+      enforceGenerationPolicy: false,
       directory: area,
       markers: markers,
       generate: (_) async => throw StateError('unexpected generation'),

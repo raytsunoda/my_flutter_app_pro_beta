@@ -1,3 +1,4 @@
+import '../services/ai_consent.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -15,7 +16,6 @@ import '../services/data_file_boundary.dart';
 
 //import '../models/record_entry.dart';
 // デバッグ出力の全体トグル
-const bool kCsvVerbose = false; // ← ここを true にすれば従来通り詳細ログ
 
 String _norm(String s) => s.replaceAll('\uFEFF', '').trim().toLowerCase();
 
@@ -203,7 +203,6 @@ class CsvLoader {
     for (var i = data.length - 1; i >= 0; i--) {
       final row = data[i];
       if (row.containsKey('日付') && row['日付']!.isNotEmpty) {
-        print("🔍 Found row: ${row['日付']}");
         return row;
       }
     }
@@ -241,13 +240,12 @@ class CsvLoader {
 
     try {
       final directory = await getApplicationDocumentsDirectory();
-      final filePath = '${directory.path}/HappinessLevelDB1_v2.csv';
       final file = await LegacyDataBoundary.checkedFile(
         directory, 'HappinessLevelDB1_v2.csv', writes: true,
       );
 
       if (await file.exists()) {
-        print('📄 CSVファイルは既に存在しています: $filePath');
+        print('[CSV] already_seeded');
         return;
       }
 
@@ -255,9 +253,9 @@ class CsvLoader {
       final csvAsset = await rootBundle.loadString(
           'assets/HappinessLevelDB1_v2.csv');
       await file.writeAsString(csvAsset);
-      print('✅ 初期CSVコピー完了: $filePath');
-    } catch (e) {
-      print('❌ 初期CSVコピー中にエラーが発生: $e');
+      print('[CSV] seed_completed');
+    } catch (_) {
+      print('[CSV] seed_failed');
     }
   }
 
@@ -364,21 +362,20 @@ class CsvLoader {
   assets ➜ DocumentDirectory へ初期 CSV を撒く
 ───────────────────────────────────────────────*/
   Future<void> ensureCsvSeeded(String filename) async {
-    print('🟢 ensureCsvSeeded: called for $filename'); // <- リリースでも出力される
+    print('[CSV] seed_checked'); // <- リリースでも出力される
     final dir = await getApplicationDocumentsDirectory();
     final file = await LegacyDataBoundary.checkedFile(dir, filename, writes: true);
 
     if (!await file.exists()) {
-      print('📦 assets から $filename をコピー開始');
+      print('[CSV] asset_copy_started');
       try {
         final data = await rootBundle.loadString('assets/$filename');
         await file.writeAsString(data);
-        print('✅ コピー成功: ${file.path}');
-      } catch (e) {
-        print('❌ assets からのコピー失敗: $e');
+        print('[CSV] asset_copy_completed');
+      } catch (_) {
+        print('[CSV] asset_copy_failed');
       }
     } else {
-      if (kCsvVerbose) debugPrint('ℹ️ 既にファイル存在: ${file.path}');
     }
   }
 
@@ -397,18 +394,16 @@ class CsvLoader {
       if (await LegacyDataBoundary.managed(dir)) readOnly = true;
 
       if (!readOnly && !await file.exists()) {
-        debugPrint('📄 ファイルが存在しません: ${file.path}');
+        debugPrint('[CSV] file_missing');
         // ✅ リリースモードでも assets からコピー
-        debugPrint('📦 assets から $filename をコピー開始（モード問わず）');
+        debugPrint('[CSV] asset_copy_started');
         final assetData = await rootBundle.loadString('assets/$filename');
         await file.writeAsString(assetData);
-        debugPrint('✅ assets から $filename をコピー完了: ${file.path}');
+        debugPrint('[CSV] asset_copy_completed');
       } else if (!readOnly) {
-        if (kCsvVerbose) debugPrint('ℹ️ 既にファイル存在: ${file.path}');
         // ✅ バックアップを取る（同じ内容でもOK）
         final backupFile = DataFileBoundary(dir).file('$filename.bak');
         await backupFile.writeAsString(await file.readAsString());
-        if (kCsvVerbose) debugPrint('🗂️ バックアップ作成: ${backupFile.path}');
       }
 
       // ① 読み込み + パース（空行除外付き）
@@ -419,7 +414,7 @@ class CsvLoader {
       if (data.isEmpty) {
         // 空ならヘッダーのみ返す
         final fixedRows = <List<String>>[List<String>.from(_header)];
-        debugPrint("📄 読み込んだCSV内容(空扱い): $fixedRows");
+
         debugPrint('✅ loadLatestCsvData rows = ${fixedRows.length}');
         return fixedRows;
       }
@@ -428,7 +423,7 @@ class CsvLoader {
       if (data.length <= 1) {
         debugPrint('⚠️ データ行が無いため、再コピーせず空データとして扱います');
         final fixedRows = <List<String>>[List<String>.from(_header)];
-        debugPrint("📄 読み込んだCSV内容(ヘッダーのみ): $fixedRows");
+
         debugPrint('✅ loadLatestCsvData rows = ${fixedRows.length}');
         return fixedRows;
       }
@@ -496,12 +491,10 @@ class CsvLoader {
         }
       }
 
-      // debugPrint("📄 読み込んだCSV内容: $fixedRows");
       // debugPrint('✅ loadLatestCsvData rows = ${fixedRows.length}');
       return fixedRows;
-    } catch (e, st) {
-      debugPrint('❌ CSV 読み込み失敗: $e');
-      debugPrintStack(stackTrace: st);
+    } catch (_) {
+      debugPrint('[CSV] read_failed');
       return [];
     }
   }
@@ -565,8 +558,8 @@ class CsvLoader {
 
       await backupFile.copy(file.path);
       return true;
-    } catch (e) {
-      print('Failed to restore CSV from backup: $e');
+    } catch (_) {
+      print('[CSV] restore_failed');
       return false;
     }
   }
@@ -664,7 +657,7 @@ class CsvLoader {
         if (!_looksBrokenAiLogText(backupRaw)) {
           await prevBackupFile.parent.create(recursive: true);
           await prevBackupFile.writeAsString(backupRaw, flush: true);
-          debugPrint('✅ AI comment log previous backup saved: ${prevBackupFile.path}');
+          debugPrint('✅ AI comment log previous backup saved');
         }
       }
 
@@ -676,10 +669,9 @@ class CsvLoader {
 
       await backupFile.parent.create(recursive: true);
       await backupFile.writeAsString(raw, flush: true);
-      debugPrint('✅ AI comment log pre-write backup saved: ${backupFile.path}');
-    } catch (e, st) {
-      debugPrint('❌ backupAiCommentLogBeforeWrite failed: $e');
-      debugPrint('$st');
+      debugPrint('✅ AI comment log pre-write backup saved');
+    } catch (_) {
+      debugPrint('[AI CSV] backupAiCommentLogBeforeWrite_failed');
     }
   }
   static Future<void> backupAiCommentLogAfterWrite() async {
@@ -697,10 +689,9 @@ class CsvLoader {
       }
 
       await dst.writeAsString(raw, flush: true);
-      debugPrint('✅ AI comment log backup updated: ${dst.path}');
-    } catch (e, st) {
-      debugPrint('❌ backupAiCommentLogAfterWrite failed: $e');
-      debugPrint('$st');
+      debugPrint('✅ AI comment log backup updated');
+    } catch (_) {
+      debugPrint('[AI CSV] backupAiCommentLogAfterWrite_failed');
     }
   }
 
@@ -740,9 +731,8 @@ class CsvLoader {
 
       debugPrint('⚠️ restoreAiCommentLogFromBackup: no healthy backup found');
       return false;
-    } catch (e, st) {
-      debugPrint('❌ restoreAiCommentLogFromBackup failed: $e');
-      debugPrint('$st');
+    } catch (_) {
+      debugPrint('[AI CSV] restoreAiCommentLogFromBackup_failed');
       return false;
     }
   }
@@ -1033,13 +1023,6 @@ class CsvLoader {
     debugPrint('[loadAiCommentLog:$sourceLabel] parsed=${parsed.length} normalized=${normalized.length}');
     debugPrint('[loadAiCommentLog:$sourceLabel] daily=$dailyCount weekly=$weeklyCount monthly=$monthlyCount');
 
-    for (final r in normalized.take(5)) {
-      debugPrint('[loadAiCommentLog:$sourceLabel:first5] date=${r['date']} type=${r['type']}');
-    }
-    for (final r in normalized.reversed.take(5)) {
-      debugPrint('[loadAiCommentLog:$sourceLabel:last5] date=${r['date']} type=${r['type']}');
-    }
-
     return normalized;
   }
 
@@ -1244,7 +1227,9 @@ class CsvLoader {
     required String gratitude2,
     required String gratitude3,
     required String memo,
+    required AiConsentRequest consentRequest,
   }) async {
+    if (consentRequest.stop != null || !consentRequest.isIsolated || !kDebugMode) return false;
     await LegacyDataBoundary.requireLegacy();
     final normalizedDate = _normalizeAiLogDate(date);
     final normalizedType = _norm(type);
@@ -1299,6 +1284,7 @@ class CsvLoader {
           return false;
         }
       }
+      if (consentRequest.stop != null) return false;
       await tempFile.rename(file.path);
       // Keep the existing recovery generations. Rotating them is a separate operation.
       return true;
@@ -1413,8 +1399,7 @@ class CsvLoader {
 
 
     if (kDebugMode) {
-      debugPrint('[fav] saved: $dateStr text="$safeText"');
-      debugPrint('[fav] file: ${file.path}');
+      debugPrint('[fav] saved');
     }
   }
 
@@ -1521,7 +1506,7 @@ class CsvLoader {
     await file.writeAsString(newText, mode: FileMode.write);
 
     if (kDebugMode) {
-      debugPrint('[fav] deleted: createdAt=$createdAt');
+      debugPrint('[fav] deleted');
     }
   }
 
@@ -1743,11 +1728,11 @@ class CsvLoader {
     final String keyType = (row['type'] ?? '').trim().toLowerCase();
 
     if (keyDate.isEmpty) {
-      debugPrint('⚠️ upsertAiCommentLog skipped: invalid date="${row['date']}"');
+      debugPrint('⚠️ upsertAiCommentLog skipped: invalid date');
       return;
     }
     if (!_isValidAiLogType(keyType)) {
-      debugPrint('⚠️ upsertAiCommentLog skipped: invalid type="${row['type']}"');
+      debugPrint('⚠️ upsertAiCommentLog skipped: invalid type');
       return;
     }
 
@@ -2042,29 +2027,6 @@ class CsvLoader {
 
     return m;
   }
-// ★ 1) 実際に使っているCSVの状況をログ出力（デバッグ用）
-  static Future<void> debugDumpActiveCsv() async {
-    try {
-      final file = await CsvLoader.getCsvFile(); // 既存の本番CSVファイル取得関数
-      final exists = await file.exists();
-      print('[CSV DEBUG] path=${file.path} exists=$exists');
-      if (!exists) return;
-
-      final stat = await file.stat();
-      print('[CSV DEBUG] size=${stat.size} bytes modified=${stat.modified}');
-
-      final raf = await file.open();
-      final bytes = await raf.read(4096); // 先頭4KB
-      await raf.close();
-      final head = utf8.decode(bytes, allowMalformed: true);
-      final lines = head.split(RegExp(r'\r?\n')).take(2).toList();
-      print('[CSV DEBUG] first line: ${lines.isNotEmpty ? lines[0] : "(none)"}');
-      print('[CSV DEBUG] second line: ${lines.length > 1 ? lines[1] : "(none)"}');
-    } catch (e, st) {
-      print('[CSV DEBUG] error: $e\n$st');
-    }
-  }
-
   /// 既存CSVに対して、取り込みCSVを「空で上書きしない」方針で安全マージします。
   /// - 既存に無い日付は新規追加
   /// - 既存にある日付はフィールド毎に非空優先（空文字は上書きしない）
@@ -2073,7 +2035,7 @@ class CsvLoader {
   static Future<void> importCsvSafely(File pickedFile) async {
     await LegacyDataBoundary.requireLegacy();
     // ★ 関数の先頭ログ（リクエストされた “開始ログ”）
-    debugPrint('[IMPORT] importCsvSafely: begin file=${pickedFile.path}');
+    debugPrint('[IMPORT] safe_merge_started');
 
     // 1) 取り込むCSVを Map<List> に（列名ゆれに強い）
     final importedMaps = await loadCsvAsMaps(pickedFile);
@@ -2203,7 +2165,7 @@ class CsvLoader {
             // 感謝数は感謝1〜3の非空件数から再計算
             added['感謝数'] = gratitudeCountFromRow(added).toString();
             byDate[ymd] = added;
-            debugPrint('[IMPORT] add new $ymd');
+            debugPrint('[IMPORT] row_added');
             continue;
           }
 
@@ -2216,7 +2178,7 @@ class CsvLoader {
           }
           // 感謝数は感謝1〜3の内容から再計算（全て空のときだけ 0）
           dst['感謝数'] = gratitudeCountFromRow(dst).toString();
-          debugPrint('[IMPORT] merge existing $ymd');
+          debugPrint('[IMPORT] row_merged');
         }
 
     // 8) 日付昇順で整形→保存

@@ -4,11 +4,10 @@ import 'package:path_provider/path_provider.dart';
 Future<void> fixCsvFile(String filename, int expectedColumnCount) async {
   try {
     final dir = await getApplicationDocumentsDirectory();
-    final path = '${dir.path}/$filename';
     final file = await LegacyDataBoundary.checkedFile(dir, filename, writes: true);
 
     if (!await file.exists()) {
-      print('ファイルが見つかりません: $path');
+      print('[CSV] repair_file_missing');
       return;
     }
 
@@ -29,8 +28,8 @@ Future<void> fixCsvFile(String filename, int expectedColumnCount) async {
     }
 
     await file.writeAsString(fixedLines.join('\n'));
-    print('CSV修正完了: $path');
-  } catch (e) {
-    print('CSV修正中にエラー: $e');
+    print('[CSV] repair_completed');
+  } catch (_) {
+    print('[CSV] repair_failed');
   }
 }

@@ -1,3 +1,4 @@
+import '../widgets/ai_privacy_controls.dart';
 import '../services/managed_app_data.dart';
 import '../services/ai_history_store.dart';
 import 'dart:convert'; // 先頭に追加// Utf8Encoder 用
@@ -52,25 +53,6 @@ String _cellByName(List<dynamic> row, List<String> header, List<String> names) {
 }
 // =====================================
 
-
-
-
-// === DEBUG HELPERS (once) ===
-String _runes(String s) => s.runes.map((r) => 'U+${r.toRadixString(16).toUpperCase()}').join(' ');
-void _dumpHeaderWithCodes(List<String> header) {
-  debugPrint('[HEADER:CODES] count=${header.length}');
-  for (int i = 0; i < header.length; i++) {
-    final h = header[i];
-    debugPrint('  [$i] "$h" (${_runes(h)})');
-  }
-}
-void _dumpRowWithCodes(List<dynamic> r) {
-  debugPrint('[ROW:CODES] len=${r.length}');
-  for (int i = 0; i < r.length; i++) {
-    final v = (r[i] ?? '').toString();
-    debugPrint('  [$i] "$v" (${_runes(v)})');
-  }
-}
 
 
 
@@ -664,7 +646,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final file = File(res.files.single.path!);
 
     // 1) CsvLoader 側の“安全マージ”で取り込み（空で上書きしない・感謝数は再計算）
-    debugPrint('[IMPORT] importCsvSafely: begin file=${file.path}');
+    debugPrint('[IMPORT] safe_merge_started');
     await CsvLoader.importCsvSafely(file);
 
     // 2) 端末ログ（安心ログ）
@@ -760,7 +742,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 
 // デバッグ: 取り込んだヘッダー確認
-    debugPrint('[SETTINGS] header: ${_header.join(",")}');
 
     // データ行 → 空行除外 → 日付を正規化 → DateTime で降順ソート
     final data = rows
@@ -930,8 +911,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // ▼ 追加: 同日付のAIコメント（daily/weekly/月次）をまとめて削除
       try {
         await AiCommentService.deleteCommentsForDates(datesToDelete.toList());
-      } catch (e) {
-        debugPrint('[DELETE AI COMMENT] failed: $e');
+      } catch (_) {
+        debugPrint('[AI] linked_delete_failed');
       }
       // ▼ 一覧を再読込してUI反映（setStateだけでなくCSVも再読み込み）
       await _reloadSavedDates();
@@ -1024,6 +1005,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           //title: '呼びかけ名',
           title: t.settingsCallNameTitle,
           child: _buildCallNameEditor(), // ← 入力UIの本体を使う
+          initiallyExpanded: false,
+        ),
+
+        _sectionTile(
+          icon: Icons.privacy_tip_outlined,
+          title: t.aiPrivacyTitle,
+          child: const AiPrivacyStatus(settings: true),
           initiallyExpanded: false,
         ),
 
@@ -1781,8 +1769,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     try {
       restored = await CsvLoader.restoreAiCommentLogFromBackup();
-    } catch (e) {
-      debugPrint('❌ restoreAiCommentLog error: $e');
+    } catch (_) {
+      debugPrint('[AI] restore_failed');
       restored = false;
     }
 
@@ -1914,11 +1902,11 @@ class _AiRegeneratePanelState extends State<_AiRegeneratePanel> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('削除しました')),
       );
-    } catch (e) {
-      debugPrint('[AI REGEN] deleteOnly error: $e');
+    } catch (_) {
+      debugPrint('[AI] delete_failed');
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('削除に失敗しました（${e.runtimeType}）')),
+        const SnackBar(content: Text('削除に失敗しました')),
       );
     } finally {
       if (mounted) setState(() => _busy = false);

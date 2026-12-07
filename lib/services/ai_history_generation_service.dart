@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:intl/intl.dart';
 
 import 'ai_communication.dart';
+import 'ai_consent.dart';
+import 'ai_local_address.dart';
 import 'ai_history_store.dart';
 
 enum AiHistoryGenerationStatus {
@@ -15,6 +17,8 @@ enum AiHistoryGenerationStatus {
   notEligible,
   generationUnavailable,
   communicationFailed,
+  consentBlocked,
+  generationHeld,
   conflict,
 }
 
@@ -25,6 +29,7 @@ final class AiHistoryGenerationResult {
     this.status, {
     this.comment,
     this.communicationFailure,
+    this.consentStop,
     this.newlyCommitted = false,
   }) : replacementBody = null,
        _replacementTicket = null;
@@ -35,9 +40,31 @@ final class AiHistoryGenerationResult {
     required this.replacementBody,
     this.comment,
     required this.newlyCommitted,
-  }) : communicationFailure = null;
+  }) : communicationFailure = null,
+       consentStop = null;
 
   final AiHistoryGenerationStatus status;
+  factory AiHistoryGenerationResult.consentDenied(AiRequestStop reason) =>
+      AiHistoryGenerationResult(
+        AiHistoryGenerationStatus.consentBlocked,
+        consentStop: reason,
+      );
+
+  factory AiHistoryGenerationResult.communicationFailed(
+    AiCommunicationFailure failure,
+  ) =>
+      failure is AiCommunicationConsentBlocked
+          ? AiHistoryGenerationResult.consentDenied(failure.reason)
+          : failure is AiCommunicationGenerationHeld
+          ? const AiHistoryGenerationResult(
+            AiHistoryGenerationStatus.generationHeld,
+          )
+          : AiHistoryGenerationResult(
+            AiHistoryGenerationStatus.communicationFailed,
+            communicationFailure: failure,
+          );
+
+  final AiRequestStop? consentStop;
   final String? comment;
   final AiCommunicationFailure? communicationFailure;
   final AiHistoryReplacementBody? replacementBody;
@@ -57,6 +84,7 @@ final class AiHistoryGenerationResult {
     status,
     comment: comment,
     communicationFailure: communicationFailure,
+    consentStop: consentStop,
   );
 }
 
@@ -93,7 +121,30 @@ typedef AiHistoryRegenerate =
 /// Inactive until explicitly constructed with a dedicated managed history area.
 /// The root isolate owns generation, and the Writer owns all file mutations.
 final class AiHistoryGenerationService {
-  AiHistoryGenerationService(this._writer, this._generate);
+  AiHistoryGenerationService(
+    this._writer,
+    this._generate, {
+    AiConsentService? consent,
+    AiLocalAddressSource? localAddress,
+  }) : _consent = consent,
+       _localAddress = localAddress;
+
+  final AiConsentService? _consent;
+  final AiLocalAddressSource? _localAddress;
+
+  AiConsentRequest _request() {
+    final current = AiConsentRequest.current;
+    if (current != null) {
+      return current.belongsTo(_consent)
+          ? current
+          : AiConsentRequest.capture(null);
+    }
+    return AiConsentRequest.capture(_consent);
+  }
+
+  /// Capture before any asynchronous startup work for this operation.
+  T withRequest<T>(T Function() action) =>
+      _request().run(action, managed: true);
 
   final AiHistoryWriter _writer;
   final AiHistoryGenerate _generate;
@@ -118,13 +169,18 @@ final class AiHistoryGenerationService {
         case AiHistoryCommitStatus.failedBeforeReplacement:
           final snapshot = await _writer.readSnapshot();
           final outcome = switch (snapshot.inspection.status) {
-            AiHistoryStatus.managed => AiHistoryCommitStatus.committed,
+            AiHistoryStatus.managed =>
+              _writer.store.generationClock != null &&
+                      !snapshot.hasGenerationBoundary
+                  ? await _writer.installGenerationBoundary()
+                  : AiHistoryCommitStatus.committed,
             AiHistoryStatus.legacy ||
             AiHistoryStatus.newUser => await _writer.initialize(),
             _ => AiHistoryCommitStatus.recoveryRequired,
           };
           // A concurrent starter may have initialized the same area.
           if (outcome == AiHistoryCommitStatus.blocked &&
+              _writer.store.generationClock == null &&
               (await _writer.readSnapshot()).inspection.status ==
                   AiHistoryStatus.managed) {
             return AiHistoryCommitStatus.committed;
@@ -171,6 +227,7 @@ final class AiHistoryGenerationService {
     Iterable<DateTime> dates, {
     void Function(AiHistoryGenerationResult)? onResult,
   }) async {
+    final request = _request();
     final ensure = switch (type) {
       'daily' => ensureDaily,
       'weekly' => ensureWeekly,
@@ -179,10 +236,11 @@ final class AiHistoryGenerationService {
     };
     var added = 0;
     for (final date in dates) {
-      final result = await ensure(date);
+      final result = await request.run(() => ensure(date), managed: true);
       if (result.newlyCommitted) added++;
       onResult?.call(result);
-      if (result.status == AiHistoryGenerationStatus.recoveryRequired ||
+      if (request.stop != null ||
+          result.status == AiHistoryGenerationStatus.recoveryRequired ||
           result.status == AiHistoryGenerationStatus.responseUnknown ||
           result.status == AiHistoryGenerationStatus.committedPendingCleanup) {
         break;
@@ -198,6 +256,14 @@ final class AiHistoryGenerationService {
     String type, {
     required AiHistoryRegenerate generate,
   }) async {
+    final request = _request();
+    if (request.stop case final reason?)
+      return AiHistoryGenerationResult.consentDenied(reason);
+    if (!request.isIsolated || _writer.store.generationClock != null) {
+      return const AiHistoryGenerationResult(
+        AiHistoryGenerationStatus.generationHeld,
+      );
+    }
     final key = normalizeAiHistoryKey(date, type);
     if (key == null) {
       return const AiHistoryGenerationResult(
@@ -225,9 +291,12 @@ final class AiHistoryGenerationService {
     }
 
     // Missing-key generation keeps its own in-flight requests.
-    final joined = area.replacements[key];
+    final flightKey = (key, request.sharingKey);
+    final joined = area.replacements[flightKey];
     if (joined != null) {
       final result = await joined;
+      if (request.stop case final reason?)
+        return AiHistoryGenerationResult.consentDenied(reason);
       final ticket = result._replacementTicket;
       if (ticket == null) return result.forJoinedRequest();
       final outcome =
@@ -236,6 +305,8 @@ final class AiHistoryGenerationService {
               : AiHistoryCommitStatus.committed;
       final evidence =
           result.comment == null ? null : await _replacementEvidence(ticket);
+      if (request.stop case final reason?)
+        return AiHistoryGenerationResult.consentDenied(reason);
       return _confirmedReplacement(
         outcome,
         ticket,
@@ -243,12 +314,18 @@ final class AiHistoryGenerationService {
         newlyCommitted: false,
       );
     }
-    final operation = _regenerateOnce(area, key, generate);
-    area.replacements[key] = operation;
+    final operation = request.run(
+      () => _regenerateOnce(area, key, generate, request),
+      managed: true,
+    );
+    area.replacements[flightKey] = operation;
     try {
-      return await operation;
+      final result = await operation;
+      if (request.stop case final reason?)
+        return AiHistoryGenerationResult.consentDenied(reason);
+      return result;
     } finally {
-      area.replacements.remove(key);
+      area.replacements.remove(flightKey);
     }
   }
 
@@ -256,9 +333,17 @@ final class AiHistoryGenerationService {
     _GenerationArea area,
     AiHistoryKey key,
     AiHistoryRegenerate generate,
+    AiConsentRequest request,
   ) async {
     final pending = area.unconfirmedReplacements[key];
-    if (pending != null) return _reconcileRegeneration(area, key, pending);
+    if (pending != null) {
+      if (!identical(pending.session, request.sharingKey)) {
+        return const AiHistoryGenerationResult(
+          AiHistoryGenerationStatus.responseUnknown,
+        );
+      }
+      return _reconcileRegeneration(area, key, pending);
+    }
 
     final AiHistoryReplacementTicket? ticket;
     try {
@@ -291,6 +376,8 @@ final class AiHistoryGenerationService {
       );
     }
 
+    if (request.stop case final reason?)
+      return AiHistoryGenerationResult.consentDenied(reason);
     // The ticket is an observation. The Writer queue is free during generation.
     final AiCommunicationResult response;
     try {
@@ -310,16 +397,29 @@ final class AiHistoryGenerationService {
       );
     }
 
+    if (request.stop case final reason?)
+      return AiHistoryGenerationResult.consentDenied(reason);
     if (response is AiCommunicationFailure) {
-      return AiHistoryGenerationResult(
-        AiHistoryGenerationStatus.communicationFailed,
-        communicationFailure: response,
-      );
+      return AiHistoryGenerationResult.communicationFailed(response);
     }
 
+    final comment = await finishAiLocalAddress(
+      (response as AiCommunicationSuccess).comment,
+      _localAddress,
+      request,
+    );
+    if (request.stop case final reason?) {
+      return AiHistoryGenerationResult.consentDenied(reason);
+    }
+    if (comment == null || comment.trim().isEmpty) {
+      return AiHistoryGenerationResult.communicationFailed(
+        const AiCommunicationEmptyComment(),
+      );
+    }
     final replacement = (
+      session: request.sharingKey,
       ticket: ticket,
-      comment: (response as AiCommunicationSuccess).comment,
+      comment: comment,
     );
     AiHistoryCommitStatus outcome;
     try {
@@ -404,6 +504,14 @@ final class AiHistoryGenerationService {
   );
 
   Future<AiHistoryGenerationResult> _ensure(String date, String type) async {
+    final request = _request();
+    final key = (date: date, type: type);
+    if (request.stop case final reason?) {
+      final snapshot =
+          await ManagedAiHistoryReader(_writer.store, _writer.markers).read();
+      return _existing(snapshot, key) ??
+          AiHistoryGenerationResult.consentDenied(reason);
+    }
     final AiHistoryCommitStatus startup;
     try {
       startup = await start();
@@ -422,22 +530,36 @@ final class AiHistoryGenerationService {
       });
     }
 
-    final key = (date: date, type: type);
+    if (request.stop case final reason?)
+      return AiHistoryGenerationResult.consentDenied(reason);
     final area = _area!;
-    final inFlight = area.inFlight[key];
-    if (inFlight != null) return (await inFlight).forJoinedRequest();
-    final operation = _ensureOnce(area, key);
-    area.inFlight[key] = operation;
+    final flightKey = (key, request.sharingKey);
+    final inFlight = area.inFlight[flightKey];
+    if (inFlight != null) {
+      final result = await inFlight;
+      if (request.stop case final reason?)
+        return AiHistoryGenerationResult.consentDenied(reason);
+      return result.forJoinedRequest();
+    }
+    final operation = request.run(
+      () => _ensureOnce(area, key, request),
+      managed: true,
+    );
+    area.inFlight[flightKey] = operation;
     try {
-      return await operation;
+      final result = await operation;
+      if (request.stop case final reason?)
+        return AiHistoryGenerationResult.consentDenied(reason);
+      return result;
     } finally {
-      area.inFlight.remove(key);
+      area.inFlight.remove(flightKey);
     }
   }
 
   Future<AiHistoryGenerationResult> _ensureOnce(
     _GenerationArea area,
     AiHistoryKey key,
+    AiConsentRequest request,
   ) async {
     try {
       final snapshot =
@@ -464,22 +586,48 @@ final class AiHistoryGenerationService {
         );
       }
       final ticket = await _writer.prepareGeneration(key.date, key.type);
-      if (ticket == null) return _recheck(key);
+      if (ticket == null) {
+        if (_writer.store.generationClock == null) return _recheck(key);
+        return const AiHistoryGenerationResult(
+          AiHistoryGenerationStatus.generationHeld,
+        );
+      }
+      if (_writer.store.generationClock == null && !request.isIsolated) {
+        return const AiHistoryGenerationResult(
+          AiHistoryGenerationStatus.generationHeld,
+        );
+      }
+      final guard =
+          _writer.store.generationClock == null
+              ? null
+              : AiGenerationSendGuard(
+                () => _writer.validateGeneration(ticket),
+                await _writer.generationFence(ticket),
+              );
+      if (guard != null && (!await guard.validate() || !guard.isCurrent())) {
+        return const AiHistoryGenerationResult(
+          AiHistoryGenerationStatus.generationHeld,
+        );
+      }
 
+      if (request.stop case final reason?)
+        return AiHistoryGenerationResult.consentDenied(reason);
       // The Writer has released the queue before this callback is invoked.
       final AiHistoryDraftOutcome? draft;
       try {
-        draft = await _generate(key);
+        draft =
+            await (guard == null
+                ? _generate(key)
+                : guard.run(() => _generate(key)));
       } on Exception {
         return const AiHistoryGenerationResult(
           AiHistoryGenerationStatus.generationUnavailable,
         );
       }
+      if (request.stop case final reason?)
+        return AiHistoryGenerationResult.consentDenied(reason);
       if (draft is AiHistoryDraftFailure) {
-        return AiHistoryGenerationResult(
-          AiHistoryGenerationStatus.communicationFailed,
-          communicationFailure: draft.failure,
-        );
+        return AiHistoryGenerationResult.communicationFailed(draft.failure);
       }
       if (draft is AiHistoryDraftNotEligible) {
         return const AiHistoryGenerationResult(
@@ -492,6 +640,25 @@ final class AiHistoryGenerationService {
         );
       }
 
+      final comment = await finishAiLocalAddress(
+        draft.comment,
+        _localAddress,
+        request,
+      );
+      if (request.stop case final reason?) {
+        return AiHistoryGenerationResult.consentDenied(reason);
+      }
+      if (comment == null || comment.trim().isEmpty) {
+        return AiHistoryGenerationResult.communicationFailed(
+          const AiCommunicationEmptyComment(),
+        );
+      }
+
+      if (guard != null && (!await guard.validate() || !guard.isCurrent())) {
+        return const AiHistoryGenerationResult(
+          AiHistoryGenerationStatus.generationHeld,
+        );
+      }
       final AiHistoryCommitStatus outcome;
       try {
         outcome = await _writer.commitGenerated(
@@ -499,7 +666,7 @@ final class AiHistoryGenerationService {
           AppendAiHistoryRow({
             'date': key.date,
             'type': key.type,
-            'comment': draft.comment,
+            'comment': comment,
             if (draft.score != null) 'score': draft.score!,
             if (draft.memo != null) 'memo': draft.memo!,
           }),
@@ -515,20 +682,25 @@ final class AiHistoryGenerationService {
       return switch (outcome) {
         AiHistoryCommitStatus.committed => AiHistoryGenerationResult(
           AiHistoryGenerationStatus.committed,
-          comment: draft.comment,
+          comment: comment,
           newlyCommitted: true,
         ),
         AiHistoryCommitStatus.committedPendingCleanup =>
           AiHistoryGenerationResult(
             AiHistoryGenerationStatus.committedPendingCleanup,
-            comment: draft.comment,
+            comment: comment,
             newlyCommitted: true,
           ),
         AiHistoryCommitStatus.failedBeforeReplacement =>
           const AiHistoryGenerationResult(
             AiHistoryGenerationStatus.failedBeforeReplacement,
           ),
-        AiHistoryCommitStatus.blocked => await _recheck(key),
+        AiHistoryCommitStatus.blocked =>
+          guard == null
+              ? await _recheck(key)
+              : const AiHistoryGenerationResult(
+                AiHistoryGenerationStatus.generationHeld,
+              ),
         _ => const AiHistoryGenerationResult(
           AiHistoryGenerationStatus.recoveryRequired,
         ),
@@ -577,12 +749,14 @@ final class AiHistoryGenerationService {
 }
 
 typedef _UnconfirmedReplacement =
-    ({AiHistoryReplacementTicket ticket, String comment});
+    ({AiHistoryReplacementTicket ticket, String comment, Object session});
 
 final class _GenerationArea {
-  final replacements = <AiHistoryKey, Future<AiHistoryGenerationResult>>{};
+  final replacements =
+      <(AiHistoryKey, Object), Future<AiHistoryGenerationResult>>{};
   final unconfirmedReplacements = <AiHistoryKey, _UnconfirmedReplacement>{};
-  final inFlight = <AiHistoryKey, Future<AiHistoryGenerationResult>>{};
+  final inFlight =
+      <(AiHistoryKey, Object), Future<AiHistoryGenerationResult>>{};
   final unconfirmed = <AiHistoryKey>{};
   bool recoveryRequired = false;
 }

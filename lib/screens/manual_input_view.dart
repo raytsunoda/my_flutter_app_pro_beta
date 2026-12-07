@@ -1,3 +1,5 @@
+import '../services/ai_consent.dart';
+import '../widgets/ai_privacy_controls.dart';
 import '../l10n/ai_result_message.dart';
 import '../services/managed_app_data.dart';
 import '../services/ai_history_store.dart';
@@ -128,8 +130,8 @@ class _ManualInputViewState extends State<ManualInputView> {
         memoController.text = draft['memo'] ?? '';
         memoCharCount = memoController.text.length;
       });
-    } catch (e) {
-      debugPrint('[draft] load failed: $e');
+    } catch (_) {
+      debugPrint('[draft] load_failed');
     }
   }
 
@@ -190,6 +192,9 @@ class _ManualInputViewState extends State<ManualInputView> {
 
     final t = AppLocalizations.of(context)!; // ✅ 追加：saveEntry内でも使えるように
     final managed = ManagedAppScope.of(context);
+    final request = managed == null
+        ? AiConsentRequest.legacy()
+        : AiConsentRequest.capture(managed.consent);
     final version = await managed?.daily.readDailyVersion();
     if (!mounted) return;
     final file = managed == null ? await CsvLoader.getCsvFile() : null;
@@ -422,6 +427,7 @@ class _ManualInputViewState extends State<ManualInputView> {
       final outcome = await managed!.daily.saveDaily(
         (current) => ManagedAppData.encodeDaily(csvData, preserving: current),
         expected: version,
+        nativeInputDate: formattedDate,
       );
       if (!outcome.committed) {
         if (mounted && ManagedAppScope.stillCurrent(context, managed)) {
@@ -445,13 +451,13 @@ class _ManualInputViewState extends State<ManualInputView> {
     AiHistoryGenerationResult? aiResult;
     try {
       final savedDate = DateFormat('yyyy/MM/dd').parseStrict(formattedDate);
-      aiResult = managed == null
-          ? await AiCommentService.ensureDailySaved(savedDate)
-          : await managed.withGeneration(
+      aiResult = await request.run(() => managed == null
+          ? AiCommentService.ensureDailySaved(savedDate)
+          : managed.withGeneration(
               (service) => service.afterDailyEntrySaved(savedDate),
               canStart: () =>
                   mounted && ManagedAppScope.stillCurrent(context, managed),
-            );
+            ));
     } catch (_) {
       aiResult = const AiHistoryGenerationResult(
         AiHistoryGenerationStatus.generationUnavailable,
@@ -777,8 +783,12 @@ class _ManualInputViewState extends State<ManualInputView> {
             ),
 
             const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            const AiPrivacyStatus(),
+            const SizedBox(height: 8),
+            Wrap(
+              alignment: WrapAlignment.spaceEvenly,
+              spacing: 8,
+              runSpacing: 6,
               children: [
                 ElevatedButton(
                   onPressed: () async {

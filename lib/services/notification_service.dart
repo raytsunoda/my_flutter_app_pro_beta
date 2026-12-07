@@ -83,12 +83,8 @@ class NotificationService {
     static Future<T?> _safe<T>(Future<T> Function() block) async {
         try {
           return await block();
-        // } catch (e) {
-        //   dev.log('[notif] ignored error: $e');
-        } catch (e, st) {
-          print('[notif] ignored error: $e');
-          print('[notif] stack: $st');
-
+        } catch (_) {
+          print('[notif] operation_failed');
           return null;
         }
       }
@@ -150,8 +146,8 @@ class NotificationService {
       removeFromActionEvents: true,
     );
 
-    print('[notif] initial action payload=${initial?.payload}');
-    print('[notif] pending action payload=${_pendingAction?.payload}');
+
+
 
     final prefs = await SharedPreferences.getInstance();
 
@@ -198,8 +194,8 @@ class NotificationService {
 
   @pragma('vm:entry-point')
   static Future<void> onActionReceivedMethod(ReceivedAction action) async {
-    print('[notif] onAction route=${action.payload?['route']} tab=${action.payload?['tab']}');
-    print('[notif] onAction payload=${action.payload}');
+    print('[notif] onAction received');
+
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('last_notification_payload', action.payload.toString());
@@ -286,7 +282,7 @@ class NotificationService {
     Map<String, String?> payload, {
     ReceivedAction? sourceAction,
   }) {
-    print('[notif] _goByPayload payload=$payload');
+
 
     final nav = _navKey?.currentState;
     if (nav == null) return false;
@@ -473,7 +469,7 @@ class NotificationService {
     final now = DateTime.now();
     final prefs = await SharedPreferences.getInstance();
 
-    print('[notif] date fallback check now=$now');
+
 
     // 月次を先に判定：
     // 1日が月曜日の場合、週次と月次が同時に成立するため、
@@ -483,14 +479,11 @@ class NotificationService {
       final monthKey = _monthKey(now);
       final lastMonthly = prefs.getString(_lastMonthlyDateFallbackKey);
 
-      print(
-        '[notif] date fallback monthly month=$monthKey last=$lastMonthly',
-      );
 
       if (lastMonthly != monthKey) {
         await prefs.setString(_lastMonthlyDateFallbackKey, monthKey);
 
-        print('[notif] date fallback consume monthly month=$monthKey');
+        print('[notif] date fallback consume monthly');
 
         _goByPayload({
           'route': '/history',
@@ -506,14 +499,11 @@ class NotificationService {
       final todayKey = _dateKey(now);
       final lastWeekly = prefs.getString(_lastWeeklyDateFallbackKey);
 
-      print(
-        '[notif] date fallback weekly date=$todayKey last=$lastWeekly',
-      );
 
       if (lastWeekly != todayKey) {
         await prefs.setString(_lastWeeklyDateFallbackKey, todayKey);
 
-        print('[notif] date fallback consume weekly date=$todayKey');
+        print('[notif] date fallback consume weekly');
 
         _goByPayload({
           'route': '/history',
@@ -752,7 +742,7 @@ class NotificationService {
     //// ✅ iOSで確実に出すため「3秒後の日時」を Calendar で予約する
     // ✅ iOSで確実に出すため「15秒後の日時」を Calendar で予約する
     final fireAt = DateTime.now().add(const Duration(seconds: 15));
-    print('[notif] debugFireNow scheduled fireAt=$fireAt payload=$payload');
+    print('[notif] debugFireNow scheduled');
 
     // ✅ 既存予約（weekly/monthly等）と衝突しないように、毎回ユニークIDにする
     final uniqueId = DateTime.now().millisecondsSinceEpoch.remainder(1000000000);

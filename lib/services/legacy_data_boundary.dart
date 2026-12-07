@@ -22,6 +22,8 @@ class LegacyDataBoundary {
       for (final name in [
         AiHistoryStore.stateFile,
         AiHistoryStore.pendingFile,
+        'ai_comment_log_input_evidence.json',
+        'ai_comment_log_input_evidence_pending',
         DailyAiDeletionService.intentFile,
         DailyAiDeletionService.markerFile,
       ]) {

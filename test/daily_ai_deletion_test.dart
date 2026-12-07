@@ -1,3 +1,4 @@
+import 'support/ai_consent_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -544,7 +545,7 @@ void main() {
         DailyDeletionCancellation.cancelled,
       );
       expect(
-        await f.writer.commitReplacement(ticket, 'old draft'),
+        await f.writer.commitFixtureReplacement(ticket, 'old draft'),
         AiHistoryCommitStatus.blocked,
       );
       expect(
@@ -801,7 +802,7 @@ void main() {
       final generator = AiHistoryGenerationService(f.writer, (_) {
         entered.complete();
         return release.future;
-      });
+      }, consent: await testAiConsent());
       final delayed = generator.ensureWeekly(DateTime(2024, 2, 1));
       // The weekly method normalizes to the previous Sunday, so use a direct
       // ticket for the exact selected date to exercise the coordinator fence.
@@ -820,7 +821,7 @@ void main() {
         'comment': 'synthetic late',
       });
       expect(
-        await f.writer.commitGenerated(ticket, append),
+        await f.writer.commitFixtureGenerated(ticket, append),
         AiHistoryCommitStatus.blocked,
       );
       release.complete(const AiHistoryDraft('synthetic unrelated'));
@@ -915,7 +916,7 @@ void main() {
         LinkedAiDeletionStatus.committed,
       );
       expect(
-        await f.writer.commitGenerated(
+        await f.writer.commitFixtureGenerated(
           ticket,
           AppendAiHistoryRow({
             'date': '2024/02/01',

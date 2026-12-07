@@ -1,3 +1,5 @@
+import 'package:my_flutter_app_pro/services/ai_consent.dart';
+import 'support/ai_consent_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -49,8 +51,14 @@ class _Fixture {
   late ManagedAppData data;
   File file(String name) => File('${directory.path}/$name');
 
-  Future<void> compose({AiHistoryGenerate? generate}) async {
+  Future<void> compose({AiHistoryGenerate? generate, bool confirmed = true}) async {
+    final consent = confirmed
+        ? await testAiConsent()
+        : AiConsentService.forTesting(TestAiConsentStore());
+    if (!confirmed) await consent.grant();
     data = await ManagedAppData.forTesting(
+      enforceGenerationPolicy: false,
+      consent: consent,
       directory: directory,
       markers: marker,
       isPro: () => true,
@@ -224,7 +232,30 @@ void main() {
       await saveDailyFromInput(navigator, 3);
 
       await open(navigator, AIPartnerScreen(aiHistoryReader: f.data.reader));
+      final partner = tester.element(find.byType(AIPartnerScreen));
+      final partnerStrings = AppLocalizations.of(partner);
+      final dailyCreate = find.text(partnerStrings.aiGenerateDaily);
+      final weeklyCreate = find.text(partnerStrings.aiGenerateWeekly);
+      await pumpUntilVisible(tester, dailyCreate);
+      expect(f.calls, [(date: '2024/04/03', type: 'daily')]);
+      await tester.ensureVisible(dailyCreate);
+      await tester.runAsync(() => tester.tap(dailyCreate));
       await pumpUntilVisible(tester, find.text('synthetic generated'));
+      await pumpUntilVisible(tester, weeklyCreate);
+      await tester.ensureVisible(weeklyCreate);
+      await tester.runAsync(() => tester.tap(weeklyCreate));
+      final weeklyText = find.text(
+        '${S.of(partner).weeklyTarget('2024/04/07')}\nsynthetic generated',
+      );
+      await tester.runAsync(() async {
+        final timer = Stopwatch()..start();
+        while (weeklyText.evaluate().isEmpty &&
+            timer.elapsed < const Duration(seconds: 5)) {
+          await tester.pump(const Duration(milliseconds: 20));
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      });
+      expect(weeklyText, findsWidgets);
       await back(navigator);
       await tester.runAsync(() async {
         navigator.pushNamed('/history');
@@ -236,7 +267,8 @@ void main() {
       );
       final fill = find.text(localization.backfill);
       await pumpUntilVisible(tester, find.text('2024/04/03'));
-      await tester.tap(fill);
+      await tester.runAsync(() => tester.tap(fill));
+      await pumpUntilVisible(tester, find.text(localization.run));
       await tester.pumpAndSettle();
       final done = find.text(
         '${localization.tabDaily}${localization.backfillDoneSuffix(1)}',
@@ -917,6 +949,29 @@ void main() {
       home: const ManualInputView(csvData: null, selectedRow: null),
     ),
   );
+
+
+  testWidgets('unconfirmed startup and input save never enter generation', (tester) async {
+    final f = _Fixture();
+    final documentsCalls = mockDocumentsDirectory(tester, reflectionTestDirectory());
+    await tester.runAsync(() async {
+      await f.compose(confirmed: false);
+      await tester.pumpWidget(MyApp(navigatorKey: GlobalKey<NavigatorState>(), managedData: f.data));
+      expect(await f.data.start(), isTrue);
+    });
+    await tester.pumpAndSettle();
+    expect(f.calls, isEmpty);
+    expect((await tester.runAsync(f.data.reader.read))!.rows, isEmpty);
+
+    await tester.pumpWidget(inputApp(f.data, 'en'));
+    final dynamic state = tester.state(find.byType(ManualInputView));
+    state.selectedDate = DateTime(2024, 2, 1);
+    await tester.runAsync(() async { await state.saveEntry(); });
+    final daily = f.file(DailyAiDeletionService.dailyFile);
+    expect(await tester.runAsync(daily.readAsString), contains('2024/02/01'));
+    expect(f.calls, isEmpty);
+    expect(documentsCalls, isEmpty);
+  });
 
   for (final lang in ['ja', 'en']) {
     for (final outcome in ['committed', 'blocked', 'unverified']) {

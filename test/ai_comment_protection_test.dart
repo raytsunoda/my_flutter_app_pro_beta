@@ -1,3 +1,5 @@
+import 'package:my_flutter_app_pro/services/ai_consent.dart';
+import 'support/ai_consent_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -75,7 +77,8 @@ Future<void> _withFake(
   http.Response Function()? response,
 }) async {
   var requests = 0;
-  await http.runWithClient(
+  final owner = await testAiConsent();
+  await AiConsentRequest.withLegacyConsent(owner, () => http.runWithClient(
     run,
     () => MockClient((_) async {
       requests++;
@@ -83,11 +86,138 @@ Future<void> _withFake(
           ? http.Response('{"comment":"A synthetic reflection."}', 200)
           : response();
     }),
-  );
+  ));
   expect(requests, expectedRequests);
 }
 
 void main() {
+  testWidgets('unconfirmed legacy actions send nothing and keep existing comments', (tester) async {
+    final dir = _fixtures(tester, trueGap: true);
+    final before = _snapshot(dir);
+    await tester.runAsync(() async {
+      final store = TestAiConsentStore();
+      await AiConsentService.forTesting(store).grant();
+      final owner = AiConsentService.forTesting(store);
+      await owner.initialize();
+      var sends = 0;
+      await AiConsentRequest.withLegacyConsent(owner, () => http.runWithClient(() async {
+        final missing = DateTime(2023, 2, 7);
+        for (final result in [
+          await AiCommentService.ensureDailySaved(missing),
+          await AiCommentService.ensureWeeklySaved(DateTime(2023, 2, 12)),
+          await AiCommentService.ensureMonthlySaved(DateTime(2023, 1, 31)),
+        ]) {
+          expect(result.consentStop, AiRequestStop.confirmationRequired);
+        }
+        expect(await AiCommentService.backfillDailyMissing(), 0);
+        expect(await AiCommentService.backfillWeeklyMissing(), 0);
+        expect(await AiCommentService.backfillMonthlyMissing(), 0);
+        expect(await AiCommentService.backfillOrRepairDailyFromHappiness(), 0);
+        expect((await AiCommentService.ensureDailySaved(DateTime(2023, 2, 1))).isSaved, isTrue);
+      }, () => MockClient((_) async {
+        sends++;
+        return http.Response('unexpected', 500);
+      })));
+      expect(sends, 0);
+    });
+    expect(_snapshot(dir), before);
+  });
+
+  testWidgets('legacy ignores a delayed HTTP reply after withdrawal and new permission', (tester) async {
+    final dir = _fixtures(tester, trueGap: true);
+    final before = _snapshot(dir);
+    await tester.runAsync(() async {
+      final owner = await testAiConsent();
+      final started = Completer<void>();
+      final reply = Completer<http.Response>();
+      var sends = 0;
+      await AiConsentRequest.withLegacyConsent(owner, () => http.runWithClient(() async {
+        final first = AiCommentService.ensureDailySaved(DateTime(2023, 2, 7));
+        await started.future;
+        final joined = AiCommentService.ensureDailySaved(DateTime(2023, 2, 7));
+        await owner.withdraw();
+        await owner.grant();
+        await owner.confirmUse(confirmed: true);
+        reply.complete(http.Response('{"comment":"synthetic late reply"}', 200));
+        for (final result in await Future.wait([first, joined])) {
+          expect(result.consentStop, AiRequestStop.expired);
+          expect(result.comment, isNull);
+          expect(result.newlyCommitted, isFalse);
+        }
+      }, () => MockClient((_) {
+        sends++;
+        started.complete();
+        return reply.future;
+      })));
+      expect(sends, 1);
+    });
+    expect(_snapshot(dir), before);
+  });
+
+
+  for (final language in ['ja', 'en']) {
+    for (final kind in ['daily', 'weekly', 'monthly']) {
+      testWidgets('$language $kind sends a minimal payload and stores a local greeting', (tester) async {
+        final dir = _fixtures(tester, trueGap: true);
+        tester.binding.platformDispatcher.localeTestValue = Locale(language);
+        addTearDown(tester.binding.platformDispatcher.clearLocaleTestValue);
+        const name = 'SyntheticDisplayMarker';
+        const memo = 'SyntheticMemoMarker';
+        const gratitude = 'SyntheticGratitudeMarker';
+        const responseBody = 'SyntheticResponseMarker';
+        final previous = _history.split('\r\n')
+            .where((line) => !line.startsWith('2023/02/28,monthly,')).join('\r\n');
+        for (final file in [_historyName, _backupName, _previousName]) {
+          _put(dir, file, previous);
+        }
+        final records = '日付,幸せ感レベル,感謝1,memo\n2023/02/07,60,$gratitude,$memo\n';
+        _put(dir, _dailyName, records);
+        SharedPreferences.setMockInitialValues({'display_name': '${name}さん'});
+        final logs = <String>[];
+        final originalDebugPrint = debugPrint;
+        debugPrint = (message, {wrapWidth}) => logs.add(message ?? '');
+        try {
+          await tester.runAsync(() => runZoned(() async {
+          var sends = 0;
+          final owner = await testAiConsent();
+          await AiConsentRequest.withLegacyConsent(owner, () => http.runWithClient(() async {
+            final result = switch (kind) {
+              'daily' => await AiCommentService.ensureDailySaved(DateTime(2023, 2, 7)),
+              'weekly' => await AiCommentService.ensureWeeklySaved(DateTime(2023, 2, 12)),
+              _ => await AiCommentService.ensureMonthlySaved(DateTime(2023, 2, 28)),
+            };
+            expect(result.newlyCommitted, isTrue);
+            expect(result.comment, startsWith(language == 'ja' ? '${name}さん、' : 'Hi $name. '));
+            expect(result.comment, contains(responseBody));
+            final stored = File('${dir.path}/$_historyName').readAsStringSync();
+            expect(stored, startsWith(previous));
+            expect(stored, contains(responseBody));
+          }, () => MockClient((request) async {
+            sends++;
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            expect(body.keys.toSet(), {'kind', 'languageCode', 'prompt', if (kind == 'daily') 'aiPolicyVersion'});
+            expect(body['kind'], kind);
+            expect(body['languageCode'], language);
+            expect(body['prompt'], contains(memo));
+            expect(body['prompt'], contains(kind == 'daily' ? gratitude : 'SyntheticGra'));
+            expect(request.body, isNot(contains(name)));
+            final greeting = language == 'ja' ? 'ユーザーさん、' : 'Dear User, ';
+            return http.Response(jsonEncode({'comment': '$greeting$responseBody'}), 200,
+              headers: {'content-type': 'application/json; charset=utf-8'});
+          })));
+          expect(sends, 1);
+          }, zoneSpecification: ZoneSpecification(print: (_, _, _, message) => logs.add(message))));
+        } finally {
+          debugPrint = originalDebugPrint;
+        }
+        for (final marker in [name, memo, gratitude, responseBody]) {
+          expect(logs.join('\n'), isNot(contains(marker)));
+        }
+        expect(File('${dir.path}/$_dailyName').readAsStringSync(), records);
+        expect(File('${dir.path}/$_backupName').readAsStringSync(), previous);
+      });
+    }
+  }
   _reviewRegressions();
   testWidgets(
     'saved daily rows and stopped service entry points leave all files untouched',
@@ -258,7 +388,8 @@ void _put(Directory dir, String file, String text) {
 String _smallHistory(String date, String text) =>
     '$_historyHeader\n$date,daily,$text,03,44,12,a,b,c,memo\n';
 
-Future<bool> _appendMissing() => CsvLoader.appendAiCommentLog(
+Future<bool> _appendMissing() async => CsvLoader.appendAiCommentLog(
+  consentRequest: AiConsentRequest.capture(await testAiConsent()),
   date: '2023/02/07',
   type: 'daily',
   comment: 'synthetic new comment',
@@ -666,7 +797,7 @@ void _typedSaveRegressions() {
             AiHistoryStore(historyDir),
             _TypedSaveMarkers(),
           );
-          final service = AiCommentService.prepareManagedHistory(writer);
+          final service = await _managedService(writer);
           final date = DateTime(2023, 2, switch (kind) {
             'daily' => 7,
             'weekly' => 12,
@@ -761,7 +892,7 @@ void _typedSaveRegressions() {
     ) async {
       final dir = _fixtures(tester, trueGap: true);
       final managedDir = reflectionTestDirectory();
-      final service = AiCommentService.prepareManagedHistory(
+      final service = await _managedService(
         AiHistoryWriter(AiHistoryStore(managedDir), _TypedSaveMarkers()),
       );
       final before = _snapshot(dir);
@@ -798,7 +929,7 @@ void _typedSaveRegressions() {
   ) async {
     _fixtures(tester, trueGap: true);
     final managedDir = reflectionTestDirectory();
-    final service = AiCommentService.prepareManagedHistory(
+    final service = await _managedService(
       AiHistoryWriter(AiHistoryStore(managedDir), _TypedSaveMarkers()),
     );
     final date = DateTime(2023, 2, 7);
@@ -845,3 +976,19 @@ void _typedSaveRegressions() {
     },
   );
 }
+
+Future<AiHistoryGenerationService> _managedService(AiHistoryWriter writer) async =>
+    AiCommentService.prepareManagedHistory(
+      writer,
+      consent: await testAiConsent(),
+      generate: (key) async {
+        final transport = key.type == 'daily' ? AiCommunication.daily : AiCommunication.period;
+        final result = await transport(
+          'https://example.invalid/ai', {'kind': key.type}, formatComment: (x) => x,
+        );
+        return switch (result) {
+          AiCommunicationFailure() => AiHistoryDraftFailure(result),
+          AiCommunicationSuccess(:final comment) => AiHistoryDraft(comment),
+        };
+      },
+    );

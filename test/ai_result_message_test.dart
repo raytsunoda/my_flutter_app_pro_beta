@@ -1,3 +1,4 @@
+import 'support/ai_consent_fixture.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -78,7 +79,7 @@ void main() {
           '{"error":"upstream_timeout"}',
           '<html>synthetic</html>',
         ]) {
-          final result = await http.runWithClient(
+          final result = await runWithTestAiClient(
             () => AiCommunication.daily(
               'https://synthetic.invalid/comment',
               {},

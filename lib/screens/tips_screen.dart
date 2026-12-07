@@ -58,7 +58,6 @@ class _TipsScreenState extends State<TipsScreen> {
     final isLowSleep = _isLowSleep(radar);
     final isLowMood = _isLowMood(csvMatrix);
 
-    debugPrint('🟣 isRestart=$isRestart, isLowSleep=$isLowSleep, isLowMood=$isLowMood');
 
     if (!mounted) return;
 
@@ -199,12 +198,6 @@ class _TipsScreenState extends State<TipsScreen> {
     _currentTips = selected;
     _steps = List<int>.filled(_currentTips.length, 0);
 
-    debugPrint('🟣 isRestart=$isRestart, isLowSleep=$isLowSleep, isLowMood=$isLowMood');
-    debugPrint('🟢 selected tip ids = ${_currentTips.map((e) => e['id']).toList()}');
-    debugPrint('🟢 selected categories = ${_currentTips.map((e) => e['category']).toList()}');
-    debugPrint('🟢 selected restart_state = ${_currentTips.map((e) => e['restart_state']).toList()}');
-    debugPrint('🟢 selected sleep_state = ${_currentTips.map((e) => e['sleep_state']).toList()}');
-    debugPrint('🟢 selected mood_state = ${_currentTips.map((e) => e['mood_state']).toList()}');
   }
 
 

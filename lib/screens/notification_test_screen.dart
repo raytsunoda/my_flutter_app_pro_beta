@@ -358,15 +358,13 @@ class NotificationTestScreen extends StatelessWidget {
                        ),
                      ),
                   );
-                } catch (e, st) {
-
-    debugPrint('DEV open AI failed: $e\n$st');
+                } catch (_) {
+                  debugPrint('[AI] dev_open_failed');
                   if (!context.mounted) return;
                   showDialog(
                     context: context,
                     builder: (_) => AlertDialog(
                       title: const Text('AI open failed'),
-                      content: SingleChildScrollView(child: Text('$e\n\n$st')),
                     ),
                   );
                 }

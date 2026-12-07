@@ -1,3 +1,5 @@
+import 'package:my_flutter_app_pro/services/ai_consent.dart';
+import 'support/ai_consent_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -62,7 +64,14 @@ class _TestWriter extends AiHistoryWriter {
   Future<AiHistoryCommitStatus> writeReplacementNormally(
     AiHistoryReplacementTicket ticket,
     String comment,
-  ) => super.commitReplacement(ticket, comment);
+  ) {
+    if (AiConsentRequest.current != null) {
+      return super.commitReplacement(ticket, comment);
+    }
+    return AiConsentRequest.capture(_consent).run(
+      () => super.commitReplacement(ticket, comment),
+    );
+  }
 
   @override
   Future<AiHistoryCommitStatus> commitGenerated(
@@ -76,12 +85,14 @@ class _TestWriter extends AiHistoryWriter {
   ) => super.commitGenerated(ticket, row);
 }
 
+late AiConsentService _consent;
+
 class _Fixture {
   _Fixture() {
     directory = Directory.systemTemp.createTempSync('managed-generation-');
     addTearDown(() => directory.deleteSync(recursive: true));
     writer = _TestWriter(AiHistoryStore(directory), markers);
-    service = AiHistoryGenerationService(writer, generate);
+    service = AiHistoryGenerationService(writer, generate, consent: _consent);
   }
 
   late final Directory directory;
@@ -101,6 +112,7 @@ class _Fixture {
 }
 
 void main() {
+  setUp(() async { _consent = await testAiConsent(); });
   TestWidgetsFlutterBinding.ensureInitialized();
   _regenerationTests();
   _regenerationIntegrationTests();
@@ -161,7 +173,7 @@ void main() {
     'same key shares generation across service instances, unrelated writes continue',
     () async {
       final f = _Fixture();
-      final second = AiHistoryGenerationService(f.writer, f.generate);
+      final second = AiHistoryGenerationService(f.writer, f.generate, consent: _consent);
       expect(await f.service.start(), AiHistoryCommitStatus.committed);
       expect(await second.start(), AiHistoryCommitStatus.committed);
       final entered = Completer<void>();
@@ -351,7 +363,7 @@ void main() {
       expect(f.file(AiHistoryStore.pendingFile).existsSync(), isTrue);
 
       final writer = AiHistoryWriter(AiHistoryStore(f.directory), f.markers);
-      final restarted = AiHistoryGenerationService(writer, f.generate);
+      final restarted = AiHistoryGenerationService(writer, f.generate, consent: _consent);
       final recovered = await restarted.ensurePreviousMonth(
         DateTime(2024, 3, 1),
       );
@@ -535,7 +547,7 @@ void _regenerationTests() {
         generate: generate,
       );
       await entered.future;
-      final another = AiHistoryGenerationService(f.writer, f.generate);
+      final another = AiHistoryGenerationService(f.writer, f.generate, consent: _consent);
       final joined = another.regenerate(
         _regenDate,
         'DAILY',
@@ -596,7 +608,7 @@ void _regenerationTests() {
           final ticket =
               (await f.writer.prepareReplacement(_regenDate, 'daily'))!;
           expect(
-            await f.writer.commitReplacement(ticket, expected),
+            await f.writer.commitFixtureReplacement(ticket, expected),
             AiHistoryCommitStatus.committed,
           );
         }
@@ -688,8 +700,7 @@ void _regenerationTests() {
           expect(_regenFiles(f.directory), before);
           final repeated = await AiHistoryGenerationService(
             f.writer,
-            f.generate,
-          ).regenerate(
+            f.generate, consent: _consent).regenerate(
             _regenDate,
             'daily',
             generate: (_) => fail('must not regenerate a pending operation'),
@@ -728,8 +739,7 @@ void _regenerationTests() {
       );
       final confirmed = await AiHistoryGenerationService(
         f.writer,
-        f.generate,
-      ).regenerate(
+        f.generate, consent: _consent).regenerate(
         _regenDate,
         'daily',
         generate: (_) => fail('confirmation must not send'),

@@ -1,3 +1,4 @@
+import 'support/ai_consent_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -317,7 +318,7 @@ void main() {
       final generation = AiHistoryGenerationService(f.writer, (_) async {
         network++;
         return const AiHistoryDraft('unexpected');
-      });
+      }, consent: await testAiConsent());
       expect(
         (await generation.ensureDaily(DateTime(2024, 2, 1))).comment,
         isNull,

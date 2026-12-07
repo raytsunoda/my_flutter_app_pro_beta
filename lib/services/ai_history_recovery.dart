@@ -338,6 +338,9 @@ Future<_HistoryVersion> _readRecoveryGeneration(
     AiHistoryMarker(
       managementId: metadata.managementId,
       generation: metadata.generation,
+      policyDigest: metadata.boundary?.digest,
+      stateDigest:
+          metadata.boundary == null ? null : sha256.convert(state).toString(),
     ),
     await files['history.csv']!.readAsBytes(),
     state,
@@ -350,9 +353,14 @@ class _HistoryVersion {
     final json = _decodeState(state);
     final metadata = _ManagedState.fromJson(json);
     if (json['schemaVersion'] is! int ||
-        json['schemaVersion'] != 1 ||
+        json['schemaVersion'] != (metadata.boundary == null ? 1 : 2) ||
         marker.managementId != metadata.managementId ||
         marker.generation != metadata.generation ||
+        marker.policyDigest != metadata.boundary?.digest ||
+        marker.stateDigest !=
+            (metadata.boundary == null
+                ? null
+                : sha256.convert(state).toString()) ||
         csv.length != metadata.csvByteLength ||
         sha256.convert(csv).toString() != metadata.csvSha256) {
       throw const FormatException('Inconsistent history recovery generation');
@@ -419,6 +427,14 @@ class _JournalSide {
       marker = AiHistoryMarker(
         managementId: _requireId(candidate['managementId']),
         generation: _requireInt(candidate['generation'], minimum: 1),
+        policyDigest:
+            candidate['policyDigest'] == null
+                ? null
+                : _requireDigest(candidate['policyDigest']),
+        stateDigest:
+            candidate['stateDigest'] == null
+                ? null
+                : _requireDigest(candidate['stateDigest']),
       );
     } else {
       throw const FormatException('Invalid recovery marker');
@@ -443,6 +459,7 @@ class _HistoryJournal {
           'append',
           'delete',
           'replaceComment',
+          'generationBoundary',
         }.contains(operation)) {
       throw const FormatException('Unrecognized history operation');
     }

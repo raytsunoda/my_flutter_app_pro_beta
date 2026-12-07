@@ -288,11 +288,13 @@ final class DailyAiDeletionService {
     DailyRecordVersion? expected,
     bool createIfMissing = false,
     bool missingOnly = false,
+    String? nativeInputDate,
   }) => _saveDaily(
     transform,
     expected: expected,
     createIfMissing: createIfMissing,
     missingOnly: missingOnly,
+    nativeInputDate: nativeInputDate,
   );
 
   Future<DailyWriteResult> _saveDaily(
@@ -300,6 +302,7 @@ final class DailyAiDeletionService {
     DailyRecordVersion? expected,
     bool createIfMissing = false,
     bool missingOnly = false,
+    String? nativeInputDate,
   }) => _ordered((owner) async {
     try {
       if (!_dailyWritesAllowed(await _readDeletion(_writer.store))) {
@@ -320,8 +323,37 @@ final class DailyAiDeletionService {
       }
       final replacement = transform(List.unmodifiable(original ?? const []));
       _dailySelection(replacement, const {});
+      final hadPolicy = _writer.store.generationClock != null;
+      AiHistorySnapshot? snapshot;
+      _InputEvidence? previous;
+      if (hadPolicy && nativeInputDate != null) {
+        try {
+          snapshot = await _writer.store.readSnapshot(
+            marker: await _writer.markers.read(),
+          );
+          previous = await _readInputEvidence(
+            _writer.store,
+            snapshot,
+            original,
+          );
+        } on Exception {
+          // AI evidence is optional for the daily save.
+        }
+      }
+      await _eraseInputEvidence();
       owner._dailyRevision++;
       await _replace(dailyFile, replacement);
+      if (snapshot != null &&
+          snapshot._generationBoundary != null &&
+          snapshot.inspection.status == AiHistoryStatus.managed) {
+        await _recordInputEvidence(
+          snapshot,
+          original,
+          replacement,
+          nativeInputDate!,
+          previous,
+        );
+      }
       return DailyWriteResult(
         true,
         backupPending: !await _backupDaily(replacement),
@@ -454,6 +486,7 @@ final class DailyAiDeletionService {
               !_sameBytes(original, await _readDailyBytes())) {
             return DailyRestoreStatus.reconfirm;
           }
+          await _eraseInputEvidence();
           owner._dailyRevision++;
           renameAttempted = true;
           await candidate.rename(_file(dailyFile).path);
@@ -636,6 +669,7 @@ final class DailyAiDeletionService {
             next.bytes,
           );
           try {
+            owner._generationRevision++;
             // An intent that is later cancelled still invalidates old drafts.
             for (final key in intent.keys) {
               owner._touchReplacement(key);
@@ -646,6 +680,7 @@ final class DailyAiDeletionService {
             if (!_sameBytes(original, await _requiredDailyBytes())) {
               return _unknown;
             }
+            await _eraseInputEvidence();
             owner._dailyRevision++;
             await candidate.rename(_file(dailyFile).path);
             if (_fingerprint(await _requiredDailyBytes()) != intent.after) {
@@ -924,6 +959,80 @@ final class DailyAiDeletionService {
     }
   }
 
+  Future<void> _eraseInputEvidence() async {
+    try {
+      final file = _file(_inputEvidenceFile);
+      if (await file.exists()) await file.delete();
+      if (await file.exists()) {
+        throw const FormatException('Input evidence not invalidated');
+      }
+    } on Exception {
+      // Preserve daily writes when the proof cannot be removed but a durable
+      // barrier can still prevent using it after restart.
+      await _replace(_pendingInputEvidenceFile, utf8.encode(_operationId()));
+    }
+  }
+
+  Future<void> _recordInputEvidence(
+    AiHistorySnapshot snapshot,
+    List<int>? oldBytes,
+    List<int> newBytes,
+    String nativeDate,
+    _InputEvidence? previous,
+  ) async {
+    try {
+      final boundary = snapshot._generationBoundary!;
+      final day = _normalizeDailyDate(nativeDate);
+      final oldRows =
+          oldBytes == null
+              ? <String, List<String>>{}
+              : _dailyEvidenceRows(oldBytes);
+      final newRows = _dailyEvidenceRows(newBytes);
+      final changedOtherDay = {
+        ...oldRows.keys,
+        ...newRows.keys,
+      }.any((date) => date != day && !listEquals(oldRows[date], newRows[date]));
+      final dates = <String>{
+        for (final date in previous?.dates ?? const <String>{})
+          if (date != day &&
+              newRows.containsKey(date) &&
+              listEquals(oldRows[date], newRows[date]))
+            date,
+        if (day != null &&
+            !changedOtherDay &&
+            boundary.includes(day) &&
+            day.compareTo(_civilDay(_writer.store.generationClock!())) <= 0 &&
+            newRows[day]?.length == 1)
+          day,
+      };
+      if (dates.isEmpty) return;
+      final pending = _file(_pendingInputEvidenceFile);
+      final id = _operationId();
+      await _replace(_pendingInputEvidenceFile, utf8.encode(id));
+      await _replace(
+        _inputEvidenceFile,
+        utf8.encode(
+          jsonEncode({
+            'version': 1,
+            'managementId': snapshot.inspection.managementId!,
+            'boundary': boundary.digest,
+            'csvSha256': sha256.convert(newBytes).toString(),
+            'id': id,
+            'dates': dates.toList()..sort(),
+          }),
+        ),
+      );
+      await pending.delete();
+    } on Exception {
+      // A confirmed daily record remains saved. Missing evidence prevents AI.
+      try {
+        await _eraseInputEvidence();
+      } on Exception {
+        // A malformed or unreadable file cannot authorize generation.
+      }
+    }
+  }
+
   Future<void> _replace(String name, List<int> bytes) async {
     final candidate = await _stage('.$name', bytes);
     try {
@@ -1032,4 +1141,15 @@ DailyAiDeletionResult _result(_DeletionRecord record) {
     return !targets.contains(date);
   });
   return (bytes: filtered, dates: dates);
+}
+
+Map<String, List<String>> _dailyEvidenceRows(List<int> bytes) {
+  final rows = <String, List<String>>{};
+  _filterCsvBytes(bytes, (cells, _) {
+    final date = _normalizeDailyDate(cells.first.toString());
+    if (date == null) throw const FormatException('Invalid daily date');
+    (rows[date] ??= []).add(jsonEncode(cells));
+    return false;
+  });
+  return rows;
 }
