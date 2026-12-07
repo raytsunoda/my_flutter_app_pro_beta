@@ -134,7 +134,7 @@ class _AiHistoryRecovery {
   }
 
   Future<bool> _stillCurrent(
-    List<int> pending,
+    List<int>? pending,
     List<int>? csv,
     List<int>? state,
     AiHistoryMarker? marker,
@@ -438,10 +438,16 @@ class _HistoryJournal {
     if (json['schemaVersion'] is! int ||
         json['schemaVersion'] != 1 ||
         !RegExp(r'^[0-9a-f]{32}$').hasMatch(id) ||
-        !const {'initialize', 'append', 'delete'}.contains(operation)) {
+        !const {
+          'initialize',
+          'append',
+          'delete',
+          'replaceComment',
+        }.contains(operation)) {
       throw const FormatException('Unrecognized history operation');
     }
     initializes = operation == 'initialize';
+    replacesComment = operation == 'replaceComment';
     old = _JournalSide.read(json['old'], id, 'old');
     next = _JournalSide.read(json['next'], id, 'next');
     final marker = next.marker;
@@ -465,6 +471,7 @@ class _HistoryJournal {
 
   late final String id;
   late final bool initializes;
+  late final bool replacesComment;
   late final _JournalSide old;
   late final _JournalSide next;
 }

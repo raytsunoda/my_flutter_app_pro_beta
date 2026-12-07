@@ -636,6 +636,10 @@ final class DailyAiDeletionService {
             next.bytes,
           );
           try {
+            // An intent that is later cancelled still invalidates old drafts.
+            for (final key in intent.keys) {
+              owner._touchReplacement(key);
+            }
             await _persist(intent);
             await _replace(markerFile, utf8.encode(intent.id));
             await _persist(intent.at(_DeletionPhase.installing));

@@ -15,7 +15,10 @@ enum AiHistoryGenerationStatus {
   notEligible,
   generationUnavailable,
   communicationFailed,
+  conflict,
 }
+
+enum AiHistoryReplacementBody { current, unavailable }
 
 final class AiHistoryGenerationResult {
   const AiHistoryGenerationResult(
@@ -23,11 +26,22 @@ final class AiHistoryGenerationResult {
     this.comment,
     this.communicationFailure,
     this.newlyCommitted = false,
-  });
+  }) : replacementBody = null,
+       _replacementTicket = null;
+
+  const AiHistoryGenerationResult._replacement(
+    this.status,
+    this._replacementTicket, {
+    required this.replacementBody,
+    this.comment,
+    required this.newlyCommitted,
+  }) : communicationFailure = null;
 
   final AiHistoryGenerationStatus status;
   final String? comment;
   final AiCommunicationFailure? communicationFailure;
+  final AiHistoryReplacementBody? replacementBody;
+  final AiHistoryReplacementTicket? _replacementTicket;
 
   bool get isSaved =>
       comment != null &&
@@ -71,6 +85,10 @@ final class AiHistoryDraft extends AiHistoryDraftOutcome {
 
 typedef AiHistoryGenerate =
     Future<AiHistoryDraftOutcome?> Function(AiHistoryKey key);
+
+/// Explicitly injected source of the materials and typed response for a key.
+typedef AiHistoryRegenerate =
+    Future<AiCommunicationResult> Function(AiHistoryKey key);
 
 /// Inactive until explicitly constructed with a dedicated managed history area.
 /// The root isolate owns generation, and the Writer owns all file mutations.
@@ -172,6 +190,218 @@ final class AiHistoryGenerationService {
     }
     return added;
   }
+
+  /// Regeneration only uses the supplied dependency. It reads an already
+  /// managed area and does not run startup recovery or initialize a history.
+  Future<AiHistoryGenerationResult> regenerate(
+    String date,
+    String type, {
+    required AiHistoryRegenerate generate,
+  }) async {
+    final key = normalizeAiHistoryKey(date, type);
+    if (key == null) {
+      return const AiHistoryGenerationResult(
+        AiHistoryGenerationStatus.notEligible,
+      );
+    }
+
+    final _GenerationArea area;
+    try {
+      if (!await _writer.bindWriteOwner()) {
+        return const AiHistoryGenerationResult(
+          AiHistoryGenerationStatus.recoveryRequired,
+        );
+      }
+      final path = await _writer.store.directory.resolveSymbolicLinks();
+      area = _areas.putIfAbsent(path, _GenerationArea.new);
+    } on Exception {
+      return const AiHistoryGenerationResult(
+        AiHistoryGenerationStatus.recoveryRequired,
+      );
+    } on StateError {
+      return const AiHistoryGenerationResult(
+        AiHistoryGenerationStatus.recoveryRequired,
+      );
+    }
+
+    // Missing-key generation keeps its own in-flight requests.
+    final joined = area.replacements[key];
+    if (joined != null) {
+      final result = await joined;
+      final ticket = result._replacementTicket;
+      if (ticket == null) return result.forJoinedRequest();
+      final outcome =
+          result.status == AiHistoryGenerationStatus.committedPendingCleanup
+              ? AiHistoryCommitStatus.committedPendingCleanup
+              : AiHistoryCommitStatus.committed;
+      final evidence =
+          result.comment == null ? null : await _replacementEvidence(ticket);
+      return _confirmedReplacement(
+        outcome,
+        ticket,
+        evidence?.current == true ? result.comment : null,
+        newlyCommitted: false,
+      );
+    }
+    final operation = _regenerateOnce(area, key, generate);
+    area.replacements[key] = operation;
+    try {
+      return await operation;
+    } finally {
+      area.replacements.remove(key);
+    }
+  }
+
+  Future<AiHistoryGenerationResult> _regenerateOnce(
+    _GenerationArea area,
+    AiHistoryKey key,
+    AiHistoryRegenerate generate,
+  ) async {
+    final pending = area.unconfirmedReplacements[key];
+    if (pending != null) return _reconcileRegeneration(area, key, pending);
+
+    final AiHistoryReplacementTicket? ticket;
+    try {
+      final snapshot = await _writer.readSnapshot();
+      final status = snapshot.inspection.status;
+      if (status == AiHistoryStatus.legacy ||
+          status == AiHistoryStatus.newUser) {
+        return const AiHistoryGenerationResult(
+          AiHistoryGenerationStatus.notEligible,
+        );
+      }
+      if (status != AiHistoryStatus.managed) {
+        return const AiHistoryGenerationResult(
+          AiHistoryGenerationStatus.recoveryRequired,
+        );
+      }
+      ticket = await _writer.prepareReplacement(key.date, key.type);
+    } on Exception {
+      return const AiHistoryGenerationResult(
+        AiHistoryGenerationStatus.recoveryRequired,
+      );
+    } on StateError {
+      return const AiHistoryGenerationResult(
+        AiHistoryGenerationStatus.recoveryRequired,
+      );
+    }
+    if (ticket == null) {
+      return const AiHistoryGenerationResult(
+        AiHistoryGenerationStatus.notEligible,
+      );
+    }
+
+    // The ticket is an observation. The Writer queue is free during generation.
+    final AiCommunicationResult response;
+    try {
+      response = await generate(key);
+    } on TimeoutException {
+      return const AiHistoryGenerationResult(
+        AiHistoryGenerationStatus.communicationFailed,
+        communicationFailure: AiCommunicationTimeout(),
+      );
+    } on Exception {
+      return const AiHistoryGenerationResult(
+        AiHistoryGenerationStatus.generationUnavailable,
+      );
+    } on StateError {
+      return const AiHistoryGenerationResult(
+        AiHistoryGenerationStatus.generationUnavailable,
+      );
+    }
+
+    if (response is AiCommunicationFailure) {
+      return AiHistoryGenerationResult(
+        AiHistoryGenerationStatus.communicationFailed,
+        communicationFailure: response,
+      );
+    }
+
+    final replacement = (
+      ticket: ticket,
+      comment: (response as AiCommunicationSuccess).comment,
+    );
+    AiHistoryCommitStatus outcome;
+    try {
+      outcome = await _writer.commitReplacement(ticket, replacement.comment);
+    } on Exception {
+      outcome = AiHistoryCommitStatus.recoveryRequired;
+    } on StateError {
+      outcome = AiHistoryCommitStatus.recoveryRequired;
+    }
+    switch (outcome) {
+      case AiHistoryCommitStatus.committed:
+      case AiHistoryCommitStatus.committedPendingCleanup:
+        final evidence = await _replacementEvidence(ticket);
+        return _confirmedReplacement(
+          outcome,
+          ticket,
+          evidence?.current == true ? replacement.comment : null,
+        );
+      case AiHistoryCommitStatus.failedBeforeReplacement:
+        return const AiHistoryGenerationResult(
+          AiHistoryGenerationStatus.failedBeforeReplacement,
+        );
+      case AiHistoryCommitStatus.blocked:
+        return const AiHistoryGenerationResult(
+          AiHistoryGenerationStatus.conflict,
+        );
+      case AiHistoryCommitStatus.recoveryRequired:
+      case AiHistoryCommitStatus.noPendingOperation:
+        area.unconfirmedReplacements[key] = replacement;
+        return _reconcileRegeneration(area, key, replacement);
+    }
+  }
+
+  Future<AiHistoryGenerationResult> _reconcileRegeneration(
+    _GenerationArea area,
+    AiHistoryKey key,
+    _UnconfirmedReplacement pending,
+  ) async {
+    final evidence = await _replacementEvidence(pending.ticket);
+    final outcome = evidence?.commit;
+    if (evidence != null && outcome != null) {
+      area.unconfirmedReplacements.remove(key);
+      return _confirmedReplacement(
+        outcome,
+        pending.ticket,
+        evidence.current ? pending.comment : null,
+      );
+    }
+    return const AiHistoryGenerationResult(
+      AiHistoryGenerationStatus.responseUnknown,
+    );
+  }
+
+  Future<AiHistoryReplacementEvidence?> _replacementEvidence(
+    AiHistoryReplacementTicket ticket,
+  ) async {
+    try {
+      return await _writer.inspectReplacement(ticket);
+    } on Exception {
+      return null;
+    } on StateError {
+      return null;
+    }
+  }
+
+  AiHistoryGenerationResult _confirmedReplacement(
+    AiHistoryCommitStatus outcome,
+    AiHistoryReplacementTicket ticket,
+    String? comment, {
+    bool newlyCommitted = true,
+  }) => AiHistoryGenerationResult._replacement(
+    outcome == AiHistoryCommitStatus.committedPendingCleanup
+        ? AiHistoryGenerationStatus.committedPendingCleanup
+        : AiHistoryGenerationStatus.committed,
+    ticket,
+    comment: comment,
+    replacementBody:
+        comment == null
+            ? AiHistoryReplacementBody.unavailable
+            : AiHistoryReplacementBody.current,
+    newlyCommitted: newlyCommitted,
+  );
 
   Future<AiHistoryGenerationResult> _ensure(String date, String type) async {
     final AiHistoryCommitStatus startup;
@@ -346,7 +576,12 @@ final class AiHistoryGenerationService {
   }
 }
 
+typedef _UnconfirmedReplacement =
+    ({AiHistoryReplacementTicket ticket, String comment});
+
 final class _GenerationArea {
+  final replacements = <AiHistoryKey, Future<AiHistoryGenerationResult>>{};
+  final unconfirmedReplacements = <AiHistoryKey, _UnconfirmedReplacement>{};
   final inFlight = <AiHistoryKey, Future<AiHistoryGenerationResult>>{};
   final unconfirmed = <AiHistoryKey>{};
   bool recoveryRequired = false;

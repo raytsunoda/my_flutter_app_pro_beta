@@ -59,6 +59,11 @@ final class DeleteAiHistoryKeys extends AiHistoryMutation {
   final Set<AiHistoryKey> keys;
 }
 
+final class _ReplaceAiHistoryComment extends AiHistoryMutation {
+  const _ReplaceAiHistoryComment(this.comment);
+  final String comment;
+}
+
 enum AiHistoryCommitStatus {
   committed,
   committedPendingCleanup,
@@ -67,6 +72,10 @@ enum AiHistoryCommitStatus {
   failedBeforeReplacement,
   recoveryRequired,
 }
+
+/// Historical commit proof and permission to return the current body.
+typedef AiHistoryReplacementEvidence =
+    ({AiHistoryCommitStatus? commit, bool current});
 
 /// Managed writer. All public operations share a coordinator per directory.
 class AiHistoryWriter {
@@ -118,6 +127,57 @@ class AiHistoryWriter {
     _HistoryRequest(_HistoryOperation.mutate, mutation: row, ticket: ticket),
   );
 
+  Future<AiHistoryReplacementTicket?> prepareReplacement(
+    String date,
+    String type,
+  ) {
+    final key = normalizeAiHistoryKey(date, type);
+    return key == null
+        ? Future.value(null)
+        : _dispatch(
+          _HistoryRequest(_HistoryOperation.prepareReplacement, key: key),
+        );
+  }
+
+  Future<AiHistoryCommitStatus> commitReplacement(
+    AiHistoryReplacementTicket ticket,
+    String comment,
+  ) async {
+    try {
+      return await _dispatch(
+        _HistoryRequest(
+          _HistoryOperation.mutate,
+          mutation: _ReplaceAiHistoryComment(comment),
+          replacement: ticket,
+        ),
+      );
+    } on TimeoutException {
+      return AiHistoryCommitStatus.recoveryRequired;
+    }
+  }
+
+  /// Rechecks proof of this exact operation. It never writes or retries.
+  Future<AiHistoryCommitStatus> reconcileReplacement(
+    AiHistoryReplacementTicket ticket,
+  ) async {
+    try {
+      return await _dispatch(
+        _HistoryRequest(
+          _HistoryOperation.reconcileReplacement,
+          replacement: ticket,
+        ),
+      );
+    } on TimeoutException {
+      return AiHistoryCommitStatus.recoveryRequired;
+    }
+  }
+
+  Future<AiHistoryReplacementEvidence> inspectReplacement(
+    AiHistoryReplacementTicket ticket,
+  ) => _dispatch(
+    _HistoryRequest(_HistoryOperation.inspectReplacement, replacement: ticket),
+  );
+
   Future<T> _dispatch<T>(_HistoryRequest request) async {
     final endpoint = await _HistoryCoordinator.resolve(this);
     return (await endpoint.run(this, request)) as T;
@@ -126,6 +186,14 @@ class AiHistoryWriter {
   Future<AiHistoryCommitStatus> _commit(
     AiHistoryMutation? mutation, {
     AiHistoryGenerationTicket? ticket,
+    AiHistoryReplacementTicket? replacement,
+    void Function(
+      AiHistoryMarker? previous,
+      AiHistoryMarker next,
+      _HistoryJournal? journal,
+      String? fingerprint,
+    )?
+    onVerified,
     required String area,
   }) async {
     final effectiveMutation = switch (mutation) {
@@ -160,7 +228,7 @@ class AiHistoryWriter {
 
       final oldCsv = before[AiHistoryStore.mainFile]!.bytes;
       final oldState = before[AiHistoryStore.stateFile]!.bytes;
-      final id = _operationId();
+      final id = replacement?.operationId ?? _operationId();
       final current = oldCsv ?? utf8.encode(_header);
       final sourceRows = _parseRows(utf8.decode(current));
       final deleted = <AiHistoryKey>{};
@@ -227,6 +295,27 @@ class AiHistoryWriter {
             ...utf8.encode('${text.endsWith('\n') ? '' : eol}$line'),
           ];
           expectedRows = [...sourceRows, _parseRow(header, cells)];
+        case _ReplaceAiHistoryComment(:final comment):
+          if (replacement == null ||
+              replacement.managementId != marker?.managementId ||
+              replacement.generation > (marker?.generation ?? 0) ||
+              comment.trim().isEmpty ||
+              comment.contains('\u0000')) {
+            return AiHistoryCommitStatus.blocked;
+          }
+          final key = replacement.key;
+          final row = _uniqueReplacementRow(snapshot, key);
+          if (row == null ||
+              _replacementFingerprint(row) != replacement._fingerprint) {
+            return AiHistoryCommitStatus.blocked;
+          }
+          final index = sourceRows.indexWhere((row) => _rowKey(row) == key);
+          expectedRows = [...sourceRows]
+            ..[index] = {...sourceRows[index], 'comment': comment};
+          nextCsv = _editCsvRecords(current, (record, cells, header) {
+            if (_rowKey(_parseRow(header, cells)) != key) return record;
+            return _replaceCsvCell(record, header.indexOf('comment'), comment);
+          });
         case DeleteAiHistoryKeys(:final keys):
           final targets = <AiHistoryKey>{};
           for (final key in keys) {
@@ -307,6 +396,7 @@ class AiHistoryWriter {
           'operation': switch (mutation) {
             null => 'initialize',
             AppendAiHistoryRow() => 'append',
+            _ReplaceAiHistoryComment() => 'replaceComment',
             DeleteAiHistoryKey() || DeleteAiHistoryKeys() => 'delete',
           },
           'old': {
@@ -364,6 +454,18 @@ class AiHistoryWriter {
           !_sameMarker(await markers.read(), nextMarker)) {
         return AiHistoryCommitStatus.recoveryRequired;
       }
+      onVerified?.call(
+        marker,
+        nextMarker,
+        replacement == null ? null : _HistoryJournal.parse(journalBytes),
+        replacement == null
+            ? null
+            : _replacementFingerprint(
+              expectedRows.singleWhere(
+                (row) => _rowKey(row) == replacement.key,
+              ),
+            ),
+      );
       final outcome = await _AiHistoryRecovery(this).finish(
         journalBytes,
         _HistoryVersion.fromState(nextMarker, nextCsv, nextState),
@@ -486,10 +588,67 @@ List<String> _csvHeader(String csv) =>
         .map((cell) => cell.toString().trim().toLowerCase())
         .toList();
 
+Map<String, String>? _uniqueReplacementRow(
+  AiHistorySnapshot snapshot,
+  AiHistoryKey key,
+) {
+  if (snapshot.inspection.status != AiHistoryStatus.managed ||
+      snapshot.classifyKey(key.date, key.type) != AiHistoryKeyStatus.saved) {
+    return null;
+  }
+  final rows =
+      snapshot.rows.where((row) => _rowKey(row) == key).take(2).toList();
+  return rows.length == 1 ? rows.single : null;
+}
+
+String _replacementFingerprint(Map<String, String> row) {
+  final columns = row.keys.toList()..sort();
+  return sha256
+      .convert(
+        utf8.encode(
+          jsonEncode([
+            for (final column in columns) [column, row[column]],
+          ]),
+        ),
+      )
+      .toString();
+}
+
+/// Replace only the requested field, retaining the original record separator.
+String _replaceCsvCell(String record, int column, String value) {
+  if (column < 0) throw const FormatException('Missing comment column');
+  final encoded = ListToCsvConverter().convert([
+    [value],
+  ]);
+  var start = 0;
+  var cell = 0;
+  var quoted = false;
+  for (var i = 0; i <= record.length; i++) {
+    final char = i == record.length ? null : record[i];
+    if (char == '"') quoted = !quoted;
+    if (quoted || ![',', '\r', '\n', null].contains(char)) continue;
+    if (cell == column) {
+      return record.replaceRange(start, i, encoded);
+    }
+    if (char != ',') break;
+    cell++;
+    start = i + 1;
+  }
+  throw const FormatException('Missing comment cell');
+}
+
 /// Copy retained records byte-for-byte, including each original separator.
 List<int> _filterCsvBytes(
   List<int> bytes,
   bool Function(List<dynamic>, List<String>) retain,
+) => _editCsvRecords(
+  bytes,
+  (record, cells, header) => retain(cells, header) ? record : '',
+);
+
+List<int> _editCsvRecords(
+  List<int> bytes,
+  String Function(String, List<dynamic>, List<String>) edit,
 ) {
   final hasBom =
       bytes.length >= 3 &&
@@ -503,7 +662,7 @@ List<int> _filterCsvBytes(
   var quoted = false;
   var isHeader = true;
 
-  void copyUnlessTarget(int end) {
+  void editRecord(int end) {
     final record = text.substring(start, end);
     if (isHeader || record.trim().isEmpty) {
       output.write(record);
@@ -514,7 +673,7 @@ List<int> _filterCsvBytes(
             shouldParseNumbers: false,
             allowInvalid: false,
           ).convert(_normalizeSeparators(record)).single;
-      if (retain(cells, header)) output.write(record);
+      output.write(edit(record, cells, header));
     }
     isHeader = false;
     start = end;
@@ -523,9 +682,9 @@ List<int> _filterCsvBytes(
   for (var i = 0; i < text.length; i++) {
     final char = text[i];
     if (char == '"') quoted = !quoted;
-    if (!quoted && char == '\n') copyUnlessTarget(i + 1);
+    if (!quoted && char == '\n') editRecord(i + 1);
   }
-  if (start < text.length) copyUnlessTarget(text.length);
+  if (start < text.length) editRecord(text.length);
   return [
     if (hasBom) ...const [0xef, 0xbb, 0xbf],
     ...utf8.encode(output.toString()),

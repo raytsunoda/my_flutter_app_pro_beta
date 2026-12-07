@@ -527,6 +527,34 @@ void main() {
     );
   }
 
+  test(
+    'a cancelled linked deletion does not revive a replacement ticket',
+    () async {
+      final f = _Fixture();
+      await f.init();
+      final ticket =
+          (await f.writer.prepareReplacement('2024/02/02', 'weekly'))!;
+      final plan = (await f.service.planDeletion(dates: {'2024/02/02'}))!;
+      final fault = _Fault('rename', DailyAiDeletionService.dailyFile);
+      await _inject(fault, () => f.service.commitDeletion(plan));
+      expect(fault.hits, 1);
+      expect(await f.writer.prepareReplacement('2024/02/02', 'weekly'), isNull);
+      expect(
+        (await f.service.cancelUncommittedDeletion()).cancellation,
+        DailyDeletionCancellation.cancelled,
+      );
+      expect(
+        await f.writer.commitReplacement(ticket, 'old draft'),
+        AiHistoryCommitStatus.blocked,
+      );
+      expect(
+        await f.writer.prepareReplacement('2024/02/02', 'weekly'),
+        isNotNull,
+      );
+      expect(f.daily.readAsBytesSync(), utf8.encode(initial));
+    },
+  );
+
   for (final after in [false, true]) {
     test(
       'cancellation interrupted at terminal publication after=$after',

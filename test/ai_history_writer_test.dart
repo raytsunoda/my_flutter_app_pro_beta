@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
+import 'dart:ui' show IsolateNameServer;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -350,6 +351,7 @@ Future<void> _workerWithoutOwner((String, SendPort) args) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  _replacementTests();
 
   test(
     'fresh initialization creates only a consistent CSV and state and persists marker',
@@ -1390,4 +1392,377 @@ void main() {
     expect(fixture.dir.listSync(), isEmpty);
     expect(await fixture.writer.initialize(), AiHistoryCommitStatus.committed);
   });
+}
+
+Future<AiHistoryReplacementTicket> _ticket(
+  _Fixture f, [
+  String type = 'daily',
+]) async => (await f.writer.prepareReplacement('2024/02/01', type))!;
+
+Future<void> _replacementFixture(_Fixture f) async {
+  f.put(
+    _main,
+    '\uFEFF$_header\r\n$_first\n$_kept\r\n'
+    '2024/02/01,weekly,weekly old,21,,w\n'
+    '2024/02/01,monthly,monthly old,31,,m',
+  );
+  f.put(_backup, '$_header\n$_first');
+  f.put(_previous, '$_header\n2024/01/01,daily,older,06,,archive');
+  f.put(DailyAiDeletionService.dailyFile, 'synthetic daily bytes');
+  expect(await f.writer.initialize(), AiHistoryCommitStatus.committed);
+}
+
+void _replacementTests() {
+  for (final (type, source, changed) in [
+    ('daily', _first, '2024/02/01,daily,"再生成 ""合成""\r\n次の行",003,memo,x'),
+    (
+      'weekly',
+      '2024/02/01,weekly,weekly old,21,,w',
+      '2024/02/01,weekly,"再生成 ""合成""\r\n次の行",21,,w',
+    ),
+    (
+      'monthly',
+      '2024/02/01,monthly,monthly old,31,,m',
+      '2024/02/01,monthly,"再生成 ""合成""\r\n次の行",31,,m',
+    ),
+  ]) {
+    test(
+      '$type replaces one comment field without reserializing CSV',
+      () async {
+        final f = _Fixture();
+        await _replacementFixture(f);
+        final before = f.files();
+        final original = f.file(_main).readAsStringSync();
+        final ticket = await _ticket(f, type);
+        expect(f.files(), before);
+        expect(
+          await f.writer.commitReplacement(ticket, '再生成 "合成"\r\n次の行'),
+          AiHistoryCommitStatus.committed,
+        );
+        // readAsString strips a BOM; compare bytes as well.
+        expect(
+          f.file(_main).readAsBytesSync(),
+          utf8.encode('\uFEFF${original.replaceFirst(source, changed)}'),
+        );
+        expect(f.files()[_backup], before[_backup]);
+        expect(f.files()[_previous], before[_previous]);
+        expect(
+          f.files()[DailyAiDeletionService.dailyFile],
+          before[DailyAiDeletionService.dailyFile],
+        );
+        expect(
+          await f.writer.reconcileReplacement(ticket),
+          AiHistoryCommitStatus.committed,
+        );
+        final after = f.files();
+        expect(
+          await f.writer.commitReplacement(ticket, 'stale'),
+          AiHistoryCommitStatus.blocked,
+        );
+        expect(f.files(), after);
+      },
+    );
+  }
+
+  for (final invalid in ['', ' \n ', 'bad\u0000value']) {
+    test(
+      'invalid replacement leaves history untouched (length=${invalid.length})',
+      () async {
+        final f = _Fixture();
+        await _replacementFixture(f);
+        final ticket = await _ticket(f);
+        final before = f.files();
+        expect(
+          await f.writer.commitReplacement(ticket, invalid),
+          AiHistoryCommitStatus.blocked,
+        );
+        expect(f.files(), before);
+        expect(
+          await f.writer.commitReplacement(ticket, 'cannot reuse'),
+          AiHistoryCommitStatus.blocked,
+        );
+      },
+    );
+  }
+
+  test(
+    'unrelated writes retain a ticket; touching the target with the same text invalidates it',
+    () async {
+      final f = _Fixture();
+      await _replacementFixture(f);
+      final initial = await _ticket(f);
+      expect(
+        await f.writer.commitMutation(_append('2024/02/03')),
+        AiHistoryCommitStatus.committed,
+      );
+      expect(
+        await f.writer.commitReplacement(initial, 'first'),
+        AiHistoryCommitStatus.committed,
+      );
+      final stale = await _ticket(f);
+      final current = await _ticket(f);
+      expect(
+        await f.writer.commitReplacement(current, 'first'),
+        AiHistoryCommitStatus.committed,
+      );
+      expect(
+        await f.writer.commitReplacement(stale, 'late result'),
+        AiHistoryCommitStatus.blocked,
+      );
+      expect(
+        await f.writer.reconcileReplacement(stale),
+        AiHistoryCommitStatus.recoveryRequired,
+      );
+      expect(
+        await f.writer.reconcileReplacement(current),
+        AiHistoryCommitStatus.committed,
+      );
+    },
+  );
+
+  test(
+    'a target deletion rejects the delayed result and a new append',
+    () async {
+      final f = _Fixture();
+      await _replacementFixture(f);
+      final ticket = await _ticket(f);
+      expect(
+        await f.writer.commitMutation(
+          const DeleteAiHistoryKey(date: '2024-2-1', type: 'DAILY'),
+        ),
+        AiHistoryCommitStatus.committed,
+      );
+      expect(
+        await f.writer.commitMutation(_append('2024/02/01')),
+        AiHistoryCommitStatus.blocked,
+      );
+      final before = f.files();
+      expect(
+        await f.writer.commitReplacement(ticket, 'late result'),
+        AiHistoryCommitStatus.blocked,
+      );
+      expect(await f.writer.prepareReplacement('2024/02/01', 'daily'), isNull);
+      expect(f.files(), before);
+    },
+  );
+
+  test(
+    'duplicate, legacy backup-only, held and damaged history cannot issue tickets',
+    () async {
+      final f = _Fixture();
+      await f.initLegacy(backups: true);
+      final before = f.files();
+      expect(await f.writer.prepareReplacement('2024/02/01', 'daily'), isNull);
+      expect(await f.writer.prepareReplacement('2024/01/01', 'daily'), isNull);
+      expect(f.files(), before);
+      final ticket =
+          (await f.writer.prepareReplacement('2024/02/02', 'daily'))!;
+      f.put(DailyAiDeletionService.markerFile, 'synthetic unmatched marker');
+      final held = f.files();
+      expect(await f.writer.prepareReplacement('2024/02/02', 'daily'), isNull);
+      expect(
+        await f.writer.commitReplacement(ticket, 'blocked'),
+        AiHistoryCommitStatus.blocked,
+      );
+      expect(f.files(), held);
+      f.file(DailyAiDeletionService.markerFile).deleteSync();
+      f.put(_state, 'synthetic malformed state');
+      final damaged = f.files();
+      expect(await f.writer.prepareReplacement('2024/02/02', 'daily'), isNull);
+      expect(f.files(), damaged);
+    },
+  );
+
+  test('different area and a new coordinator reject old tickets', () async {
+    final f = _Fixture();
+    final other = _Fixture();
+    await _replacementFixture(f);
+    await _replacementFixture(other);
+    final ticket = await _ticket(f);
+    final before = f.files();
+    final otherBefore = other.files();
+    expect(
+      await other.writer.commitReplacement(ticket, 'wrong area'),
+      AiHistoryCommitStatus.blocked,
+    );
+    expect(other.files(), otherBefore);
+    final path = f.dir.resolveSymbolicLinksSync();
+    expect(
+      IsolateNameServer.removePortNameMapping('ai-history-writer:$path'),
+      isTrue,
+    );
+    expect(
+      await f.writer.commitReplacement(ticket, 'old owner'),
+      AiHistoryCommitStatus.blocked,
+    );
+    expect(f.files(), before);
+  });
+
+  for (final (fault, outcome, recovered, committed) in [
+    (
+      _Fault.candidateWrite,
+      AiHistoryCommitStatus.failedBeforeReplacement,
+      AiHistoryCommitStatus.noPendingOperation,
+      false,
+    ),
+    (
+      _Fault.csvRename,
+      AiHistoryCommitStatus.recoveryRequired,
+      AiHistoryCommitStatus.failedBeforeReplacement,
+      false,
+    ),
+    (
+      _Fault.stateRename,
+      AiHistoryCommitStatus.recoveryRequired,
+      AiHistoryCommitStatus.committed,
+      true,
+    ),
+    (
+      _Fault.backupRename,
+      AiHistoryCommitStatus.committedPendingCleanup,
+      AiHistoryCommitStatus.committed,
+      true,
+    ),
+    (
+      _Fault.journalDelete,
+      AiHistoryCommitStatus.committedPendingCleanup,
+      AiHistoryCommitStatus.committed,
+      true,
+    ),
+  ]) {
+    test(
+      'replacement $fault retains verification and recovers without replay',
+      () async {
+        final f = _Fixture();
+        await _replacementFixture(f);
+        final ticket = await _ticket(f);
+        final unrelated = await _ticket(f, 'weekly');
+        final before = f.files();
+        expect(
+          await _faulted(
+            f,
+            fault,
+            operation:
+                (writer) => writer.commitReplacement(ticket, 'candidate'),
+          ),
+          outcome,
+        );
+        final interrupted = f.files();
+        expect(
+          await f.writer.reconcileReplacement(ticket),
+          outcome == AiHistoryCommitStatus.committedPendingCleanup
+              ? outcome
+              : AiHistoryCommitStatus.recoveryRequired,
+        );
+        expect(f.files(), interrupted);
+        if (outcome == AiHistoryCommitStatus.failedBeforeReplacement) {
+          expect(interrupted, before);
+        } else {
+          final journal = f.json(_pending);
+          expect(journal['operationId'], ticket.operationId);
+          expect(journal['operation'], 'replaceComment');
+        }
+        expect(await f.writer.recoverPendingCommit(), recovered);
+        expect(
+          await f.writer.reconcileReplacement(ticket),
+          committed
+              ? AiHistoryCommitStatus.committed
+              : AiHistoryCommitStatus.recoveryRequired,
+        );
+        expect(
+          await f.writer.commitReplacement(unrelated, 'other target'),
+          recovered == AiHistoryCommitStatus.noPendingOperation
+              ? AiHistoryCommitStatus.committed
+              : AiHistoryCommitStatus.blocked,
+        );
+        expect(
+          (await f.read()).rows.first['comment'],
+          committed ? 'candidate' : 'first',
+        );
+        expect(f.files()[_backup], before[_backup]);
+        expect(f.files()[_previous], before[_previous]);
+        expect(
+          f.files()[DailyAiDeletionService.dailyFile],
+          before[DailyAiDeletionService.dailyFile],
+        );
+      },
+    );
+  }
+
+  test(
+    'a restarted coordinator can prove a commit from the matching pending journal',
+    () async {
+      final f = _Fixture();
+      await _replacementFixture(f);
+      final ticket = await _ticket(f);
+      expect(
+        await _faulted(
+          f,
+          _Fault.journalDelete,
+          operation: (writer) => writer.commitReplacement(ticket, 'candidate'),
+        ),
+        AiHistoryCommitStatus.committedPendingCleanup,
+      );
+      final path = f.dir.resolveSymbolicLinksSync();
+      expect(
+        IsolateNameServer.removePortNameMapping('ai-history-writer:$path'),
+        isTrue,
+      );
+      final before = f.files();
+      expect(
+        await f.writer.reconcileReplacement(ticket),
+        AiHistoryCommitStatus.committedPendingCleanup,
+      );
+      expect(f.files(), before);
+      expect(
+        await f.writer.recoverPendingCommit(),
+        AiHistoryCommitStatus.committed,
+      );
+      expect(
+        await f.writer.reconcileReplacement(ticket),
+        AiHistoryCommitStatus.committed,
+      );
+    },
+  );
+
+  test(
+    'a timed-out caller can reconcile its exact operation without resubmitting',
+    () async {
+      final f = _Fixture();
+      await _replacementFixture(f);
+      final ticket = await _ticket(f);
+      final barrier = _WriteBarrier()..pauseNextMarkerWrite(f);
+      final commit = f.writer.commitReplacement(ticket, 'reply lost');
+      await barrier.reached.future;
+      try {
+        await expectLater(
+          commit.timeout(Duration.zero),
+          throwsA(isA<TimeoutException>()),
+        );
+      } finally {
+        barrier.release.complete();
+      }
+      // The read gets in line behind the initial submission.
+      expect(
+        await f.writer.reconcileReplacement(ticket),
+        AiHistoryCommitStatus.committed,
+      );
+      final before = f.files();
+      expect(
+        await f.writer.commitReplacement(ticket, 'duplicate'),
+        AiHistoryCommitStatus.blocked,
+      );
+      expect(f.files(), before);
+      final path = f.dir.resolveSymbolicLinksSync();
+      expect(
+        IsolateNameServer.removePortNameMapping('ai-history-writer:$path'),
+        isTrue,
+      );
+      expect(
+        await f.writer.reconcileReplacement(ticket),
+        AiHistoryCommitStatus.recoveryRequired,
+      );
+      expect(f.files(), before);
+    },
+  );
 }
