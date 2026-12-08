@@ -115,6 +115,9 @@ typedef AiHistoryGenerate =
     Future<AiHistoryDraftOutcome?> Function(AiHistoryKey key);
 
 /// Explicitly injected source of the materials and typed response for a key.
+typedef AiHistoryGenerateFromDaily =
+    Future<AiHistoryDraftOutcome> Function(AiHistoryKey key, List<int> bytes);
+
 typedef AiHistoryRegenerate =
     Future<AiCommunicationResult> Function(AiHistoryKey key);
 
@@ -126,9 +129,12 @@ final class AiHistoryGenerationService {
     this._generate, {
     AiConsentService? consent,
     AiLocalAddressSource? localAddress,
+    AiHistoryGenerateFromDaily? generateFromDaily,
   }) : _consent = consent,
-       _localAddress = localAddress;
+       _localAddress = localAddress,
+       _generateFromDaily = generateFromDaily;
 
+  final AiHistoryGenerateFromDaily? _generateFromDaily;
   final AiConsentService? _consent;
   final AiLocalAddressSource? _localAddress;
 
@@ -612,13 +618,28 @@ final class AiHistoryGenerationService {
 
       if (request.stop case final reason?)
         return AiHistoryGenerationResult.consentDenied(reason);
+      final fromDaily = _generateFromDaily;
+      final bytes =
+          fromDaily == null
+              ? null
+              : await DailyAiDeletionService(
+                _writer,
+              ).readGenerationDaily(ticket);
+      if (request.stop case final reason?)
+        return AiHistoryGenerationResult.consentDenied(reason);
+      if (fromDaily != null &&
+          (bytes == null || guard == null || !guard.isCurrent())) {
+        return const AiHistoryGenerationResult(
+          AiHistoryGenerationStatus.generationHeld,
+        );
+      }
+      Future<AiHistoryDraftOutcome?> generate() =>
+          fromDaily == null ? _generate(key) : fromDaily(key, bytes!);
+
       // The Writer has released the queue before this callback is invoked.
       final AiHistoryDraftOutcome? draft;
       try {
-        draft =
-            await (guard == null
-                ? _generate(key)
-                : guard.run(() => _generate(key)));
+        draft = await (guard == null ? generate() : guard.run(generate));
       } on Exception {
         return const AiHistoryGenerationResult(
           AiHistoryGenerationStatus.generationUnavailable,
@@ -679,16 +700,25 @@ final class AiHistoryGenerationService {
       if (outcome == AiHistoryCommitStatus.recoveryRequired) {
         area.recoveryRequired = true;
       }
+      String? visibleComment = comment;
+      if (fromDaily != null &&
+          (outcome == AiHistoryCommitStatus.committed ||
+              outcome == AiHistoryCommitStatus.committedPendingCleanup)) {
+        final view =
+            await ManagedAiHistoryReader(_writer.store, _writer.markers).read();
+        if (view.savedComment(key.date, key.type) != comment)
+          visibleComment = null;
+      }
       return switch (outcome) {
         AiHistoryCommitStatus.committed => AiHistoryGenerationResult(
           AiHistoryGenerationStatus.committed,
-          comment: comment,
+          comment: visibleComment,
           newlyCommitted: true,
         ),
         AiHistoryCommitStatus.committedPendingCleanup =>
           AiHistoryGenerationResult(
             AiHistoryGenerationStatus.committedPendingCleanup,
-            comment: comment,
+            comment: visibleComment,
             newlyCommitted: true,
           ),
         AiHistoryCommitStatus.failedBeforeReplacement =>

@@ -1,3 +1,4 @@
+import '../services/managed_product_platform.dart';
 import '../services/managed_app_data.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -34,9 +35,10 @@ class _DataMigrationScreenState extends State<DataMigrationScreen> {
               onPressed: () async {
                 final managed = ManagedAppScope.of(context);
                 if (managed != null) {
-                  final bytes = await managed.pickCsv();
-                  if (bytes == null || !mounted) return;
+                  final product = ManagedProductScope.of(context);
                   try {
+                    final bytes = await (product?.platform.pickDaily() ?? managed.pickCsv());
+                    if (bytes == null || !mounted) return;
                     final overwrite = await _chooseOverwrite();
                     if (!mounted || overwrite == null) return;
                     final report = await managed.importLegacyDaily(bytes, overwrite: overwrite);

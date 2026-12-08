@@ -1,3 +1,4 @@
+import '../services/managed_product_platform.dart';
 import '../utils/csv_loader.dart';
 import '../services/ai_consent.dart';
 import '../widgets/ai_privacy_controls.dart';
@@ -250,8 +251,11 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
 
 
 
+  bool get _backfillConnected => ManagedProductScope.of(context) == null ||
+      (widget.scope?.verifiedGenerationConnected == true && widget.scope?.isPro() == true);
+
   Future<void> _backfillCurrentTab() async {
-    if (!_isCurrent || _confirmingGeneration) return;
+    if (!_isCurrent || _confirmingGeneration || !_backfillConnected) return;
     setState(() => _confirmingGeneration = true);
     try {
       await _confirmBackfill();
@@ -604,6 +608,7 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
               icon: const Icon(Icons.refresh),
               label: Text(S.of(context).reload),
             ),
+            if (_backfillConnected)
             ElevatedButton.icon(
               onPressed: _isLoading || _confirmingGeneration ? null : _backfillCurrentTab,
               icon: const Icon(Icons.construction),

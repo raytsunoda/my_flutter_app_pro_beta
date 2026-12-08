@@ -1,3 +1,4 @@
+import '../services/managed_product_platform.dart';
 import '../services/reflection_repository.dart';
 import '../services/managed_app_data.dart';
 import 'package:flutter/material.dart';
@@ -168,6 +169,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
         : await managed.loadDaily();
 
 
+    if (!ManagedAppScope.stillCurrent(context, managed)) return;
     if (csvData.length <= 1) {
       debugPrint('⚠️ データ行が無いため空データで遷移');
       final headers = csvData.isNotEmpty
@@ -314,8 +316,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
                 context,
                 MaterialPageRoute(
                   builder: (routeContext) => ReflectionSearchScreen(
-                    repository: ManagedAppScope.of(routeContext)?.reflection ??
-                        const ReflectionRepository(),
+                    repository: ManagedAppScope.of(routeContext)?.reflection ?? const ReflectionRepository(),
                   ),
                 ),
               ),
@@ -377,7 +378,13 @@ class _NavigationScreenState extends State<NavigationScreen> {
                 // final allowAiBefore = PurchaseService.I.isProEffective;
 
                 final managed = ManagedAppScope.of(context);
-                if (managed != null) {
+                final product = ManagedProductScope.of(context)?.platform;
+                if (product != null) {
+                  if (!product.purchases.isPro()) {
+                    await openPaywall(context, mode: PaywallMode.enable);
+                    if (!product.purchases.isPro()) return;
+                  }
+                } else if (managed != null) {
                   if (!managed.isPro()) return;
                 } else if (!PurchaseService.I.isProEffective) {
                   await openPaywall(context, mode: PaywallMode.enable);

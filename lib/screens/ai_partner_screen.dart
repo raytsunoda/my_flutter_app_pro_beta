@@ -1,3 +1,4 @@
+import '../services/managed_product_platform.dart';
 import '../services/ai_consent.dart';
 import '../widgets/ai_privacy_controls.dart';
 import '../services/purchase_service.dart';
@@ -464,7 +465,8 @@ class _AIPartnerScreenState extends State<_AIPartnerScreenContent> {
     }
   }
 
-  bool get _canGenerate => widget.scope?.isPro() ?? PurchaseService.I.isProEffective;
+  bool get _canGenerate => (ManagedProductScope.of(context) == null || widget.scope?.verifiedGenerationConnected == true) &&
+      (widget.scope?.isPro() ?? PurchaseService.I.isProEffective);
 
   Future<void> _generate(String type) async {
     if (!_isCurrent || _generating || !_canGenerate) return;

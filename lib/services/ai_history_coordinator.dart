@@ -116,6 +116,7 @@ final class _HistoryCoordinator {
   bool _needsRecovery = false;
   int _dailyRevision = 0;
   int _generationRevision = 0;
+  final _materialRequests = Expando<AiConsentRequest>();
   final _ownerId = _operationId();
   final _replacements = <AiHistoryKey, String>{};
   // Keep historical proof separately from the lifetime of a visible row.
@@ -206,13 +207,19 @@ final class _HistoryCoordinator {
     final view = request.deletionView;
     return _serialize(
       () => _execute(writer, request),
-      reject: view == null ? null : () {
-        final mutation = request.mutation! as DeleteAiHistoryKeys;
-        return mutation.keys.every((key) =>
-                view.classifyKey(key.date, key.type) == AiHistoryKeyStatus.saved)
-            ? null
-            : AiHistoryCommitStatus.blocked;
-      },
+      reject:
+          view == null
+              ? null
+              : () {
+                final mutation = request.mutation! as DeleteAiHistoryKeys;
+                return mutation.keys.every(
+                      (key) =>
+                          view.classifyKey(key.date, key.type) ==
+                          AiHistoryKeyStatus.saved,
+                    )
+                    ? null
+                    : AiHistoryCommitStatus.blocked;
+              },
       changesVisibility:
           request.operation != _HistoryOperation.read &&
           request.operation != _HistoryOperation.prepare &&
@@ -232,15 +239,13 @@ final class _HistoryCoordinator {
         runZoned(operation, zoneValues: {_activeArea: area});
     // Listeners may enqueue a fresh read. Notify them outside the guarded
     // operation's zone so they do not inherit its reentrancy marker.
-    final next = _tail.then(
-      (_) {
-        final rejected = reject?.call();
-        if (rejected != null) return Future.value(rejected);
-        return changesVisibility
-            ? _trackAiHistoryChanges(runExclusive)
-            : runExclusive();
-      },
-    );
+    final next = _tail.then((_) {
+      final rejected = reject?.call();
+      if (rejected != null) return Future.value(rejected);
+      return changesVisibility
+          ? _trackAiHistoryChanges(runExclusive)
+          : runExclusive();
+    });
     // An exceptional operation must release the queue for subsequent requests.
     _tail = next.then<void>((_) {}, onError: (Object _, StackTrace __) {});
     return next;
@@ -293,7 +298,8 @@ final class _HistoryCoordinator {
           _generationRevision,
         );
       case _HistoryOperation.prepareReplacement:
-        if (_needsRecovery) return null;
+        if (_needsRecovery || !ownerWriter.store.allowGeneratedWrites)
+          return null;
         try {
           final key = request.key!;
           final marker = await writer.markers.read();
@@ -362,8 +368,26 @@ final class _HistoryCoordinator {
           return AiHistoryCommitStatus.blocked;
         }
         final mutation = request.mutation;
+        if (!ownerWriter.store.allowGeneratedWrites) {
+          if (mutation is _ReplaceAiHistoryComment)
+            return AiHistoryCommitStatus.blocked;
+          if (mutation is AppendAiHistoryRow &&
+              (request.ticket?._inputId == null ||
+                  ownerWriter.generationConsent == null ||
+                  authorization == null ||
+                  !authorization.belongsTo(ownerWriter.generationConsent) ||
+                  !identical(
+                    _materialRequests[request.ticket!],
+                    authorization,
+                  ))) {
+            return AiHistoryCommitStatus.blocked;
+          }
+        }
         switch (mutation) {
           case AppendAiHistoryRow(:final row):
+            if (!ownerWriter.store.allowGeneratedWrites) {
+              _materialRequests[request.ticket!] = null;
+            }
             final key = normalizeAiHistoryKey(
               row['date'] ?? '',
               row['type'] ?? '',

@@ -1,3 +1,4 @@
+import '../services/managed_product_platform.dart';
 import 'ai_comment_bulk_delete_screen.dart';
 import '../widgets/ai_privacy_controls.dart';
 import '../services/managed_app_data.dart';
@@ -235,19 +236,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (managed != null) {
       _loadCSV();
       _readManagedDeletion(managed);
-      return;
+      if (ManagedProductScope.of(context) == null) return;
     }
     _loadNotificationTimes();
     _loadPreferences();
-    _loadCSV();
+    if (managed == null) _loadCSV();
     // ▼ 呼びかけ名の初期値
-    UserPrefs.getDisplayName().then((v) {
-      if (!mounted || ManagedAppScope.of(context) != null) return;
+    ManagedProductScope.preferences(context).then((prefs) async {
+      if (prefs == null) return;
+      final v = await UserPrefs.getDisplayName(preferences: prefs);
+      if (!mounted || !ManagedAppScope.stillCurrent(context, managed)) return;
       _displayNameCtrl.text = (v ?? '').trim();
       setState(() {});
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      MigrationGuideModal.showIfNeeded(context);
+      if (mounted && managed == null) MigrationGuideModal.showIfNeeded(context);
     });
   }
   @override
@@ -258,7 +261,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   // ──────────────────────────────────── 通知
   Future<void> _loadNotificationTimes() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await ManagedProductScope.preferences(context);
+    if (!mounted || prefs == null) return;
     setState(() {
       _morningTime = TimeOfDay(
         hour: prefs.getInt('morning_hour') ?? 8,
@@ -272,16 +276,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveNotificationTimes() async {
-    if (ManagedAppScope.of(context) != null) return;
     final t = AppLocalizations.of(context)!;
-    final prefs = await SharedPreferences.getInstance();
+    final platform = ManagedProductScope.of(context)?.platform;
+    final locale = Localizations.localeOf(context).languageCode;
+    final prefs = await ManagedProductScope.preferences(context);
+    if (!mounted || prefs == null) return;
     await prefs.setInt('morning_hour', _morningTime.hour);
     await prefs.setInt('morning_minute', _morningTime.minute);
     await prefs.setInt('evening_hour', _eveningTime.hour);
     await prefs.setInt('evening_minute', _eveningTime.minute);
 
     // ✅ ユーザー操作（保存ボタン）からだけ通知許可をお願いする
-    final allowed = await NotificationService.requestPermissionFromUser();
+    final allowed = await (platform?.requestNotificationPermission() ?? NotificationService.requestPermissionFromUser());
 
     if (!allowed) {
       debugPrint('[notif] permission not allowed, skip morning/evening schedule');
@@ -329,10 +335,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     //     'tab': isJa ? 'tips' : 'home', // 英語端末はtips使わない方針ならhomeへ
     //   },
     // );
-    final code = Localizations.localeOf(context).languageCode;
-    await NotificationScheduler.rescheduleMorningEvening(appLocaleCode: code);
-
-
+    if (!mounted) return;
+    await (platform?.scheduleNotifications(locale, false) ?? NotificationScheduler.rescheduleMorningEvening(appLocaleCode: locale));
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(t.settingsNotifSavedRescheduled)),
+    );
   }
 
 
@@ -431,7 +438,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   // 既存予約（1001/1002）をキャンセルして、英日ラベルで再予約
                   //await rescheduleNotifications();
                    final code = Localizations.localeOf(context).languageCode;
-                   await NotificationScheduler.rescheduleAll(appLocaleCode: code);
+                   final platform = ManagedProductScope.of(context)?.platform;
+                   if (ManagedAppScope.of(context) != null && platform == null) return;
+                   await (platform?.scheduleNotifications(code, true) ??
+                       NotificationScheduler.rescheduleAll(appLocaleCode: code));
 
                   if (!mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -460,7 +470,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 
   Future<void> _loadPreferences() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await ManagedProductScope.preferences(context);
+    if (!mounted || prefs == null) return;
     setState(() {
       _weightSleep = prefs.getDouble('weightSleep') ?? _weightSleep;
       _weightStretch = prefs.getDouble('weightStretch') ?? _weightStretch;
@@ -470,8 +481,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveWeightPreferences() async {
-    if (ManagedAppScope.of(context) != null) return;
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await ManagedProductScope.preferences(context);
+    if (!mounted || prefs == null) return;
     await prefs.setDouble('weightSleep', _weightSleep);
     await prefs.setDouble('weightStretch', _weightStretch);
     await prefs.setDouble('weightWalking', _weightWalking);
@@ -597,9 +608,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const SizedBox(width: 8),
             ElevatedButton(
               onPressed: () async {
-                if (ManagedAppScope.of(context) != null) return;
+                final preferences = await ManagedProductScope.preferences(context);
+                if (!mounted || preferences == null) return;
                 final name = _displayNameCtrl.text.trim();
-                await UserPrefs.setDisplayName(name); // 既存の保存関数
+                await UserPrefs.setDisplayName(name, preferences: preferences); // 既存の保存関数
                 //if (mounted) {
                 if (!mounted) return;
                   // ScaffoldMessenger.of(context)
@@ -622,10 +634,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _importCsv() async {
     final data = ManagedAppScope.of(context);
     if (data != null) {
-      final bytes = await data.pickCsv();
-      if (bytes == null || !mounted) return;
       final t = AppLocalizations.of(context);
+      final platform = ManagedProductScope.of(context)?.platform;
       try {
+        final bytes = await (platform?.pickDaily() ?? data.pickCsv());
+        if (bytes == null || !mounted) return;
         final result = await data.importDaily(bytes);
         if (!mounted) return;
         if (result.committed) await _reloadSavedDates();
@@ -980,7 +993,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(children: [
         // 見出し → 内容：通知設定
         // 折りたたみ：通知設定
-        if (ManagedAppScope.of(context) == null)
+        if (ManagedAppScope.of(context) == null || ManagedProductScope.of(context) != null)
         _sectionTile(
           icon: Icons.notifications,
         //  title: '通知設定',
@@ -990,7 +1003,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
 
 // 折りたたみ：重み設定
-        if (ManagedAppScope.of(context) == null)
+        if (ManagedAppScope.of(context) == null || ManagedProductScope.of(context) != null)
         _sectionTile(
           icon: Icons.tune,
           //title: '重み設定',
@@ -1000,7 +1013,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
 
 // 折りたたみ：呼びかけ名
-        if (ManagedAppScope.of(context) == null)
+        if (ManagedAppScope.of(context) == null || ManagedProductScope.of(context) != null)
         _sectionTile(
           icon: Icons.badge,
           //title: '呼びかけ名',
@@ -1426,28 +1439,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
             },
          ),
 
+        if (ManagedProductScope.of(context) case final product?)
+          ListTile(
+            leading: const Icon(Icons.file_upload_outlined),
+            title: Text(t.managedDailyExportTitle),
+            onTap: () async {
+              final owner = ManagedAppScope.of(context);
+              if (owner == null) return;
+              try {
+                final version = await owner.daily.readDailyVersion();
+                if (!mounted || !ManagedAppScope.stillCurrent(context, owner)) return;
+                if (version == null) throw const FormatException('Daily data unavailable');
+                await product.platform.shareDaily(version.bytes);
+              } on Exception {
+                if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(t.reflectionSearchLoadFailedBody)),
+                );
+              }
+            },
+          ),
+        if (ManagedProductScope.of(context) != null)
+          ListTile(
+            leading: const Icon(Icons.restore),
+            title: Text(t.managedDailyRestoreTitle),
+            onTap: () async {
+              final owner = ManagedAppScope.of(context);
+              if (owner == null) return;
+              final result = await chooseManagedDailyRestore(context, owner);
+              if (mounted && result?.committed == true) await _reloadSavedDates();
+            },
+          ),
+
         if (ManagedAppScope.of(context) case final data?)
           ..._managedDeletionStatus(data)
         else if (!kReleaseMode) _buildAiCommentRestoreTile(),
 
 
 
-            // ここは本番では非表示。開発時のみ使います。
-          if (kDebugMode)
-            ListTile(
-              leading: const Icon(Icons.file_upload_outlined),
-              title: const Text('AIコメント履歴を書き出す（CSV）'),
-              subtitle: const Text('今日のひとこと／週次／月次の全履歴をCSVにバックアップ'),
-
-              onTap: () async {
-                final data = ManagedAppScope.of(context);
-                if (data != null) {
-                  await AiCommentExporter.exportCsv(context, reader: data.reader, managed: data);
-                } else {
-                  await AiCommentExporter.exportCsv(context);
-                }
-              },
-            ),
+        if (ManagedProductScope.of(context) != null)
+          ListTile(
+            leading: const Icon(Icons.history),
+            title: Text(t.aiSavedComments),
+            onTap: () => Navigator.of(context).pushNamed('/history'),
+          ),
+        if (ManagedProductScope.of(context) != null || kDebugMode)
+          ListTile(
+            leading: const Icon(Icons.file_upload_outlined),
+            title: Text(t.managedAiExportTitle),
+            onTap: () => AiCommentExporter.exportCsv(context),
+          ),
 // （開発）この端末ローカルの課金状態だけ初期化
           if (kDebugMode && ManagedAppScope.of(context) == null)
             ListTile(
@@ -1807,10 +1847,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 
   Future<void> _launchUrl(String url) async {
-    if (ManagedAppScope.of(context) != null) return;
+    final platform = ManagedProductScope.of(context)?.platform;
+    if (ManagedAppScope.of(context) != null && platform == null) return;
     final t = AppLocalizations.of(context)!;
     final uri = Uri.parse(url);
-    if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+    final opened = await (platform?.openLink(uri) ??
+        launchUrl(uri, mode: LaunchMode.externalApplication));
+    if (!opened) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
          // const SnackBar(content: Text('リンクを開けませんでした')),

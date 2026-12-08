@@ -220,8 +220,9 @@ bool _withinGenerationBoundary(_GenerationBoundary boundary, AiHistoryKey key) {
 Future<_InputEvidence?> _eligibleInput(
   AiHistoryStore store,
   AiHistorySnapshot snapshot,
-  AiHistoryKey key,
-) async {
+  AiHistoryKey key, {
+  List<int>? dailyBytes,
+}) async {
   final boundary = snapshot._generationBoundary;
   if (boundary == null || !_withinGenerationBoundary(boundary, key))
     return null;
@@ -235,7 +236,9 @@ Future<_InputEvidence?> _eligibleInput(
           end.day != DateTime(end.year, end.month + 1, 0).day) {
     return null;
   }
-  final daily = (await store._readFile(DailyAiDeletionService.dailyFile)).bytes;
+  final daily =
+      dailyBytes ??
+      (await store._readFile(DailyAiDeletionService.dailyFile)).bytes;
   final evidence = await _readInputEvidence(store, snapshot, daily);
   if (evidence == null || daily == null) return null;
   try {

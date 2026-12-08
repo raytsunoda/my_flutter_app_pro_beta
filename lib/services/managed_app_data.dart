@@ -3,23 +3,34 @@ import 'ai_local_address.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' show RootIsolateToken;
 
 import 'package:csv/csv.dart';
+import 'package:http/http.dart' as http;
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 
 import '../gen_l10n/app_localizations.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../utils/csv_loader.dart';
+import '../utils/user_prefs.dart';
+import 'purchase_service.dart';
+import 'ai_comment_service.dart';
 import 'ai_history_generation_service.dart';
 import 'ai_history_store.dart';
 import 'reflection_repository.dart';
 import 'legacy_import_service.dart';
 import 'legacy_data_boundary.dart';
 import 'data_file_boundary.dart';
+import 'managed_product_platform.dart';
 
-/// This stage can only compose an explicitly injected temporary data area.
+part 'managed_app_startup.dart';
+
+enum ManagedPlatformAccess { isolated, production }
+
 final class ManagedAppData {
   ManagedAppData._(
     this.store,
@@ -30,12 +41,29 @@ final class ManagedAppData {
     this.pickCsv,
     this.shareCsv,
     this.consent,
-    AiLocalAddressSource? localAddress,
-  ) {
-    writer = AiHistoryWriter(store, markers);
-    daily = DailyAiDeletionService(writer);
+    this.platformAccess,
+    AiLocalAddressSource? localAddress, {
+    bool protectMissingDailyWithRecovery = false,
+    AiHistoryGenerateFromDaily? generateFromDaily,
+  }) {
+    verifiedGenerationConnected = generateFromDaily != null;
+    writer = AiHistoryWriter(
+      store,
+      markers,
+      generationConsent: verifiedGenerationConnected ? consent : null,
+    );
+    daily = DailyAiDeletionService(
+      writer,
+      protectMissingWithRecovery: protectMissingDailyWithRecovery,
+    );
     reader = ManagedAiHistoryReader(store, markers);
-    generation = AiHistoryGenerationService(writer, generate, consent: consent, localAddress: localAddress);
+    generation = AiHistoryGenerationService(
+      writer,
+      generate,
+      consent: consent,
+      localAddress: localAddress,
+      generateFromDaily: generateFromDaily,
+    );
   }
 
   static Future<ManagedAppData> forTesting({
@@ -57,22 +85,11 @@ final class ManagedAppData {
     if (consent != null && !consent.usesIsolatedStore) {
       throw ArgumentError('An isolated consent owner is required');
     }
-    final root = await Directory.systemTemp.resolveSymbolicLinks();
-    final target =
-        DataFileBoundary(directory).checkDirectory(directory.path).path;
-    if (!p.isWithin(root, target)) {
-      throw ArgumentError('An isolated temporary directory is required');
-    }
-    // Do not accept linked content that could lead the injected runtime out of
-    // this area, including links planted in a pre-existing recovery bundle.
-    if (await Directory(
-      target,
-    ).list(recursive: true, followLinks: false).any((entry) => entry is Link)) {
-      throw ArgumentError('Linked entries are not allowed in the test area');
-    }
+    final target = (await _checkTemporaryArea(directory)).path;
     LegacyDataBoundary.claimCanonicalArea(target);
     return ManagedAppData._(
-      AiHistoryStore(Directory(target),
+      AiHistoryStore(
+        Directory(target),
         generationClock: enforceGenerationPolicy ? now : null,
         verifiedFreshInstallation: verifiedFreshInstallation,
       ),
@@ -83,9 +100,51 @@ final class ManagedAppData {
       pickCsv,
       shareCsv,
       consent,
+      ManagedPlatformAccess.isolated,
       localAddress,
     );
   }
+
+  static Future<ManagedStartupResult>? _production;
+
+  /// Dormant until the product routes can use the same owner and readiness.
+  /// Call before any legacy file access, and never fall back on an unsafe result.
+  static Future<ManagedStartupResult> forProduction() =>
+      _production ??= _openProductionArea();
+
+  /// Exercises the production startup sequence with temporary files and fake
+  /// stores. It retains isolated platform access throughout.
+  static Future<ManagedStartupResult> testProductionStartup({
+    required Directory directory,
+    required AiHistoryMarkerStore markers,
+    required AiConsentStore consentStore,
+    required DateTime Function() now,
+    bool verifiedFreshInstallation = false,
+    bool Function()? generationPro,
+    Future<String?> Function()? localName,
+    http.Client Function()? generationClient,
+  }) async {
+    if (!kDebugMode) {
+      throw UnsupportedError('Synthetic startup requires a debug build');
+    }
+    final consent = AiConsentService.forTesting(consentStore, now: now);
+    final area = await _checkTemporaryArea(directory);
+    LegacyDataBoundary.claimCanonicalArea(area.path);
+    return _startManagedArea(
+      area,
+      markers,
+      consent,
+      now,
+      platformAccess: ManagedPlatformAccess.isolated,
+      verifiedFreshInstallation: verifiedFreshInstallation,
+      generationPro: generationPro,
+      localName: localName,
+      generationClient: generationClient,
+    );
+  }
+
+  late final bool verifiedGenerationConnected;
+  final ManagedPlatformAccess platformAccess;
 
   final AiConsentService? consent;
   final AiHistoryStore store;
@@ -146,16 +205,21 @@ final class ManagedAppData {
     return action(generation);
   });
 
-  Future<AiGenerationEligibility> generationEligibility(String day, String type) =>
-      writer.generationEligibility(day, type);
+  Future<AiGenerationEligibility> generationEligibility(
+    String day,
+    String type,
+  ) => writer.generationEligibility(day, type);
 
-  Future<({List<DateTime> dates, bool held, bool unavailable})> planBackfill(String type) async {
+  Future<({List<DateTime> dates, bool held, bool unavailable})> planBackfill(
+    String type,
+  ) async {
     final rows = await loadDaily();
     final dates = <DateTime>[];
     var held = false;
     var unavailable = false;
     for (final day in aiHistoryBackfillDates(rows, type)) {
-      final key = '${day.year.toString().padLeft(4, '0')}/${day.month.toString().padLeft(2, '0')}/${day.day.toString().padLeft(2, '0')}';
+      final key =
+          '${day.year.toString().padLeft(4, '0')}/${day.month.toString().padLeft(2, '0')}/${day.day.toString().padLeft(2, '0')}';
       final result = await writer.generationEligibility(key, type);
       held |= result == AiGenerationEligibility.held;
       unavailable |= result == AiGenerationEligibility.unavailable;
@@ -169,10 +233,12 @@ final class ManagedAppData {
     Iterable<DateTime> dates, {
     bool Function()? canStart,
     void Function(AiHistoryGenerationResult)? onResult,
-  }) => generation.withRequest(() async =>
-      isPro() && await start() && canStart?.call() != false
-          ? generation.backfill(type, dates, onResult: onResult)
-          : 0);
+  }) => generation.withRequest(
+    () async =>
+        isPro() && await start() && canStart?.call() != false
+            ? generation.backfill(type, dates, onResult: onResult)
+            : 0,
+  );
 
   Future<DailyWriteResult> importDaily(List<int> bytes) {
     final rows = decodeDaily(bytes);
@@ -332,7 +398,12 @@ class ManagedAppScope extends InheritedWidget {
                 .dependOnInheritedWidgetOfExactType<ManagedAppScope>()
                 ?.data
             : of(context);
-    if (scope == null) return (scope: null, value: supplied, blocked: false);
+    if (scope == null) {
+      if (ManagedProductScope.of(context) != null) {
+        return (scope: null, value: null, blocked: true);
+      }
+      return (scope: null, value: supplied, blocked: false);
+    }
     final value = scoped(scope);
     final blocked =
         value == null ||

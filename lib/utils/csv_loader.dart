@@ -592,7 +592,7 @@ class CsvLoader {
   }
 
   static Future<File> _legacyAiBackup(Directory dir, {bool createIfMissing = true}) async {
-    final file = DataFileBoundary(dir).file(AiHistoryStore.backupFile);
+    final file = await LegacyDataBoundary.aiFile(dir, AiHistoryStore.backupFile);
     if (!createIfMissing) return file;
 
     if (!(await file.exists())) {
@@ -611,7 +611,7 @@ class CsvLoader {
   static Future<File> getAiCommentBackupPrevFile() async {
     await LegacyDataBoundary.requireLegacy();
     final dir = await getApplicationDocumentsDirectory();
-    return DataFileBoundary(dir).file(AiHistoryStore.previousBackupFile);
+    return LegacyDataBoundary.aiFile(dir, AiHistoryStore.previousBackupFile);
   }
 
 
@@ -763,7 +763,7 @@ class CsvLoader {
 *///一時的に下記に置き換え
 
   static Future<String> _readAiCommentLogRawWithFallback(Directory dir) async {
-    final logFile = DataFileBoundary(dir).file(AiHistoryStore.mainFile);
+    final logFile = await LegacyDataBoundary.aiFile(dir, AiHistoryStore.mainFile);
 
     if (await logFile.exists()) {
       final raw = await logFile.readAsString();
@@ -855,7 +855,7 @@ class CsvLoader {
 /*//一時的に置き換える
   static Future<File> getAiCommentLogFile() async {
     final dir = await getApplicationDocumentsDirectory();
-    final file = DataFileBoundary(dir).file(AiHistoryStore.mainFile);
+    final file = await LegacyDataBoundary.aiFile(dir, AiHistoryStore.mainFile);
 
     if (!(await file.exists())) {
       await file.create(recursive: true);
@@ -891,13 +891,13 @@ class CsvLoader {
 
   static Future<File> getAiCommentLogFilePathOnly() async {
     final dir = await getApplicationDocumentsDirectory();
-    return DataFileBoundary(dir).file(AiHistoryStore.mainFile);
+    return LegacyDataBoundary.aiFile(dir, AiHistoryStore.mainFile);
   }
 */////一時的に下記コードに置き換える
   static Future<File> getAiCommentLogFile() async {
     await LegacyDataBoundary.requireLegacy();
     final dir = await getApplicationDocumentsDirectory();
-    final file = DataFileBoundary(dir).file(AiHistoryStore.mainFile);
+    final file = await LegacyDataBoundary.aiFile(dir, AiHistoryStore.mainFile);
 
     if (!(await file.exists())) {
       await file.create(recursive: true);
@@ -1066,7 +1066,7 @@ class CsvLoader {
             : null;
       },
       () async {
-        final file = DataFileBoundary(dir).file(AiHistoryStore.previousBackupFile);
+        final file = await LegacyDataBoundary.aiFile(dir, AiHistoryStore.previousBackupFile);
         return await file.exists()
             ? _parseAiCommentLogForDisplay(await file.readAsString(), sourceLabel: 'backup_prev')
             : null;
@@ -1267,7 +1267,7 @@ class CsvLoader {
 
       final boundary = DataFileBoundary(file.parent);
       tempDir = await boundary.checkDirectory(file.parent.path).createTemp('ai-comment-');
-      final tempFile = boundary.file('${p.basename(tempDir.path)}/history.csv');
+      final tempFile = await LegacyDataBoundary.aiFile(file.parent, '${p.basename(tempDir.path)}/history.csv');
       final originalBytes = original.first;
       final prefix = utf8.decode(originalBytes ?? const []).trim().isEmpty
           ? utf8.encode(raw)
@@ -1784,7 +1784,7 @@ class CsvLoader {
     ];
 
     final String csvText = const ListToCsvConverter().convert(data);
-    final tmpFile = DataFileBoundary(file.parent).file('${p.basename(file.path)}.tmp');
+    final tmpFile = await LegacyDataBoundary.aiFile(file.parent, '${p.basename(file.path)}.tmp');
     await tmpFile.writeAsString(csvText, flush: true);
     await tmpFile.rename(file.path);
 
@@ -1889,7 +1889,7 @@ class CsvLoader {
     ];
 
     final String csvText = const ListToCsvConverter().convert(data);
-    final tmpFile = DataFileBoundary(file.parent).file('${p.basename(file.path)}.tmp');
+    final tmpFile = await LegacyDataBoundary.aiFile(file.parent, '${p.basename(file.path)}.tmp');
     await tmpFile.writeAsString(csvText, flush: true);
     await tmpFile.rename(file.path);
 
@@ -2214,7 +2214,7 @@ class CsvLoader {
   static Future<File> getAiCommentLogFilePathOnly() async {
     await LegacyDataBoundary.requireLegacy();
     final dir = await getApplicationDocumentsDirectory();
-    return DataFileBoundary(dir).file(AiHistoryStore.mainFile);
+    return LegacyDataBoundary.aiFile(dir, AiHistoryStore.mainFile);
   }
 
 

@@ -1,3 +1,4 @@
+import 'services/managed_product_platform.dart';
 import 'services/ai_consent.dart';
 // lib/main.dart
 import 'dart:async';
@@ -9,6 +10,8 @@ import 'package:awesome_notifications/awesome_notifications.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 import 'screens/home_screen.dart';
+import 'screens/manual_input_view.dart';
+import 'screens/tips_screen.dart';
 import 'screens/ai_comment_history_screen.dart';
 import 'utils/csv_loader.dart';
 import 'services/notification_service.dart';
@@ -136,6 +139,56 @@ Future<void> main() async {
 
 
 
+/// Dormant production entry. Managed startup precedes all platform setup and
+/// this entry never starts the legacy application on a failed result.
+Future<Widget> buildManagedProductApp({
+  required GlobalKey<NavigatorState> navigatorKey,
+  Future<ManagedStartupResult> Function()? start,
+  ManagedProductPlatform? injectedPlatform,
+}) async {
+  if (start != null && (!kDebugMode || injectedPlatform == null)) {
+    throw ArgumentError('Synthetic startup requires an injected platform');
+  }
+  final result = await (start ?? ManagedAppData.forProduction)();
+  final data = result.data;
+  if (data == null) {
+    return const MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: _ManagedStartupUnavailable(),
+    );
+  }
+  if (data.platformAccess == ManagedPlatformAccess.isolated && injectedPlatform == null) {
+    throw StateError('Isolated data requires an injected platform');
+  }
+  final platform = injectedPlatform ?? ManagedProductPlatform.production();
+  // Independent failures must not prevent a verified daily area from opening.
+  for (final initialize in <Future<void> Function()>[
+    platform.theme.load,
+    platform.purchases.initialize,
+    () => platform.initializeNotifications(navigatorKey),
+  ]) {
+    try {
+      await initialize();
+    } on Exception {
+      debugPrint('[managed] platform_initialization_failed');
+    } on StateError {
+      debugPrint('[managed] platform_initialization_failed');
+    }
+  }
+  return ManagedProductScope(
+    platform: platform,
+    child: MyApp(navigatorKey: navigatorKey, managedData: data),
+  );
+}
+
+class _ManagedStartupUnavailable extends StatelessWidget {
+  const _ManagedStartupUnavailable();
+
+  @override
+  Widget build(BuildContext context) => ManagedAppScope.unavailable(context);
+}
+
 class MyApp extends StatefulWidget {
   const MyApp({super.key, required this.navigatorKey, this.managedData});
   final ManagedAppData? managedData;
@@ -156,6 +209,12 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       if (_didPostFrameInit) return;
       _didPostFrameInit = true;
 
+      if (!mounted) return;
+      final platform = ManagedProductScope.of(context)?.platform;
+      if (platform != null) {
+        await _managedNotifications(platform, initial: true);
+        return;
+      }
       final managed = widget.managedData;
       if (managed != null) {
         await managed.generation.withRequest(() async {
@@ -234,8 +293,37 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   }
 
 
+  bool _consumingNotifications = false;
+
+  Future<void> _managedNotifications(ManagedProductPlatform platform, {required bool initial}) async {
+    if (_consumingNotifications) return;
+    _consumingNotifications = true;
+    try {
+      await platform.consumeNotifications(initial);
+      final route = widget.navigatorKey.currentContext;
+      if (mounted && initial && route != null && route.mounted) {
+        await platform.scheduleNotifications(Localizations.localeOf(route).languageCode, true);
+      }
+    } on Exception {
+      debugPrint('[managed] notification_processing_failed');
+    } on StateError {
+      debugPrint('[managed] notification_processing_failed');
+    } finally {
+      _consumingNotifications = false;
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final platform = ManagedProductScope.of(context)?.platform;
+    if (state == AppLifecycleState.resumed && platform != null) {
+      if (widget.managedData == null) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_managedNotifications(platform, initial: false));
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+      return;
+    }
     print('[boot] lifecycle state=$state');
 
     if (state == AppLifecycleState.resumed && widget.managedData == null) {
@@ -270,8 +358,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final theme = ManagedProductScope.of(context)?.platform.theme ?? AppThemeController.instance;
     final app = ListenableBuilder(
-      listenable: AppThemeController.instance,
+      listenable: theme,
       builder: (context, child) => MaterialApp(
       navigatorKey: widget.navigatorKey,
 
@@ -301,7 +390,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         brightness: Brightness.dark,
         scaffoldBackgroundColor: const Color(0xFF181A1E),
       ),
-      themeMode: AppThemeController.instance.mode,
+      themeMode: theme.mode,
 
       localizationsDelegates: const [
         AppLocalizations.delegate,
@@ -316,13 +405,20 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
 
       routes: {
-        '/': (_) => const HomeScreen(csvData: []),
+        '/': (_) => ManagedProductScope.of(context) != null && widget.managedData == null
+            ? const _ManagedStartupUnavailable() : const HomeScreen(csvData: []),
+        if (ManagedProductScope.of(context) == null || widget.managedData != null) ...{
         '/nav': (_) => const NavigationScreen(csvData: []),
+        if (ManagedProductScope.of(context) != null) ...{
+          '/managed-input': (_) => const ManualInputView(csvData: null, selectedRow: null),
+          '/managed-tips': (_) => const TipsScreen(),
+        },
         '/history': (_) => AiCommentHistoryScreen(aiHistoryReader: widget.managedData?.reader),
         '/data-migration': (_) => const DataMigrationScreen(),
 
     // Debug screen
     '/debug/notification_test': (_) => const NotificationTestScreen(),
+        },
     },
 
       initialRoute: '/',

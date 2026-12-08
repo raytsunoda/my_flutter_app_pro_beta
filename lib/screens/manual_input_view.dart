@@ -1,3 +1,4 @@
+import '../services/managed_product_platform.dart';
 import '../services/ai_consent.dart';
 import '../widgets/ai_privacy_controls.dart';
 import '../l10n/ai_result_message.dart';
@@ -89,7 +90,13 @@ class _ManualInputViewState extends State<ManualInputView> {
     };
 
     final encoded = jsonEncode(draft);
-    if (managed != null) {
+    final key = _draftKey;
+    final product = ManagedProductScope.of(context);
+    if (product != null) {
+      final prefs = await ManagedProductScope.preferences(context);
+      if (prefs == null || !mounted || key != _draftKey) return;
+      await prefs.setString(key, encoded);
+    } else if (managed != null) {
       managed.drafts[_draftKey] = encoded;
     } else {
       await (await SharedPreferences.getInstance()).setString(_draftKey, encoded);
@@ -98,9 +105,10 @@ class _ManualInputViewState extends State<ManualInputView> {
 
   Future<void> _loadDraft() async {
     final managed = ManagedAppScope.of(context);
-    final raw = managed != null
-        ? managed.drafts[_draftKey]
-        : (await SharedPreferences.getInstance()).getString(_draftKey);
+    final key = _draftKey;
+    final prefs = await ManagedProductScope.preferences(context);
+    final raw = prefs?.getString(key) ?? (prefs == null ? managed?.drafts[key] : null);
+    if (!mounted || key != _draftKey || !ManagedAppScope.stillCurrent(context, managed)) return;
 
     if (raw == null || raw.isEmpty) return;
 
@@ -135,12 +143,16 @@ class _ManualInputViewState extends State<ManualInputView> {
     }
   }
 
-  Future<void> _clearDraft() async {
+  Future<void> _clearDraft(String key) async {
     final managed = ManagedAppScope.of(context);
-    if (managed != null) {
-      managed.drafts.remove(_draftKey);
+    final product = ManagedProductScope.of(context);
+    if (product != null) {
+      final prefs = await ManagedProductScope.preferences(context);
+      await prefs?.remove(key);
+    } else if (managed != null) {
+      managed.drafts.remove(key);
     } else {
-      await (await SharedPreferences.getInstance()).remove(_draftKey);
+      await (await SharedPreferences.getInstance()).remove(key);
     }
   }
 
@@ -232,15 +244,9 @@ class _ManualInputViewState extends State<ManualInputView> {
     // ② 読み込み & 列数補正
     // ──────────────────────────────
     if (file == null) {
-      if (version == null) {
-        if (mounted && ManagedAppScope.stillCurrent(context, managed)) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(t.reflectionSearchLoadFailedBody)),
-          );
-        }
-        return;
-      }
-      csvData = List<List<dynamic>>.of(ManagedAppData.decodeDaily(version.bytes));
+      csvData = version == null
+          ? [List<dynamic>.of(CsvLoader.header)]
+          : List<List<dynamic>>.of(ManagedAppData.decodeDaily(version.bytes));
     } else {
       final content = await file.readAsString();
       csvData = const CsvToListConverter(eol: '\n').convert(content);
@@ -324,7 +330,9 @@ class _ManualInputViewState extends State<ManualInputView> {
     // ──────────────────────────────
     // ④ 計算ロジック（修正版）
     // ──────────────────────────────
-    final prefs = managed == null ? await SharedPreferences.getInstance() : null;
+    if (!mounted || !ManagedAppScope.stillCurrent(context, managed)) return;
+    final prefs = await ManagedProductScope.preferences(context);
+    if (!mounted || !ManagedAppScope.stillCurrent(context, managed)) return;
     final wStretch = prefs?.getDouble('weightStretch') ?? 0.1;
     final wWalking = prefs?.getDouble('weightWalking') ?? 0.3;
     final wSleep = prefs?.getDouble('weightSleep') ?? 0.3;
@@ -427,6 +435,8 @@ class _ManualInputViewState extends State<ManualInputView> {
       final outcome = await managed!.daily.saveDaily(
         (current) => ManagedAppData.encodeDaily(csvData, preserving: current),
         expected: version,
+        createIfMissing: version == null,
+        missingOnly: version == null,
         nativeInputDate: formattedDate,
       );
       if (!outcome.committed) {
@@ -443,12 +453,20 @@ class _ManualInputViewState extends State<ManualInputView> {
 
 // 正式保存に成功したので、この日の下書きを削除
     if (!mounted || !ManagedAppScope.stillCurrent(context, managed)) return;
-    await _clearDraft();
+    try {
+      final savedDay = DateFormat('yyyy/MM/dd').parseStrict(formattedDate);
+      await _clearDraft('daily_draft_${DateFormat('yyyy-MM-dd').format(savedDay)}');
+    } on Exception {
+      debugPrint('[draft] committed_daily_cleanup_failed');
+    }
 
     if (!mounted || !ManagedAppScope.stillCurrent(context, managed)) return;
 
+    final generationConnected = ManagedProductScope.of(context) == null ||
+        (managed?.verifiedGenerationConnected == true && request.stop == null);
     String initialAiDailyText = '';
     AiHistoryGenerationResult? aiResult;
+    if (generationConnected) {
     try {
       final savedDate = DateFormat('yyyy/MM/dd').parseStrict(formattedDate);
       aiResult = await request.run(() => managed == null
@@ -464,6 +482,7 @@ class _ManualInputViewState extends State<ManualInputView> {
       );
     }
 
+    }
     if (!mounted || !ManagedAppScope.stillCurrent(context, managed)) return;
     if (managed == null && aiResult?.isSaved == true) {
       initialAiDailyText = aiResult?.comment?.trim() ?? '';
@@ -515,7 +534,7 @@ class _ManualInputViewState extends State<ManualInputView> {
             (_) => OneDayView(
               csvData: mappedList,
               selectedRow: selected,
-              selectedDate: selectedDate,
+              selectedDate: DateFormat('yyyy/MM/dd').parseStrict(formattedDate),
               initialAiDailyText: initialAiDailyText,
               aiHistoryReader: managed?.reader,
             ),

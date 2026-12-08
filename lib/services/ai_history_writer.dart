@@ -91,7 +91,9 @@ typedef AiHistoryReplacementEvidence =
 
 /// Managed writer. All public operations share a coordinator per directory.
 class AiHistoryWriter {
-  const AiHistoryWriter(this.store, this.markers);
+  const AiHistoryWriter(this.store, this.markers, {this.generationConsent});
+
+  final AiConsentService? generationConsent;
 
   final AiHistoryStore store;
   final AiHistoryMarkerStore markers;
@@ -103,6 +105,12 @@ class AiHistoryWriter {
   /// False means this isolate routes to the existing owner.
   Future<bool> bindWriteOwner() async =>
       (await _HistoryCoordinator.resolve(this)).local != null;
+
+  /// New production composition must own the area, not borrow another writer.
+  Future<bool> claimStartupOwner() async {
+    final owner = (await _HistoryCoordinator.resolve(this)).local;
+    return identical(owner?.ownerWriter, this);
+  }
 
   Future<AiHistoryCommitStatus> initialize() =>
       _dispatch(const _HistoryRequest(_HistoryOperation.initialize));
@@ -142,13 +150,14 @@ class AiHistoryWriter {
     final endpoint = await _HistoryCoordinator.resolve(this);
     if (endpoint.local == null) return AiHistoryCommitStatus.blocked;
     return (await endpoint.run(
-      this,
-      _HistoryRequest(
-        _HistoryOperation.mutate,
-        mutation: mutation,
-        deletionView: view,
-      ),
-    )) as AiHistoryCommitStatus;
+          this,
+          _HistoryRequest(
+            _HistoryOperation.mutate,
+            mutation: mutation,
+            deletionView: view,
+          ),
+        ))
+        as AiHistoryCommitStatus;
   }
 
   /// An ordered read. This never performs recovery or touches the filesystem
@@ -364,8 +373,11 @@ class AiHistoryWriter {
         }
         for (final key in keys) {
           if (counts[key] != 1 ||
-              snapshot.classifyKey(key.date, key.type) != AiHistoryKeyStatus.saved ||
-              (intent != null && !intent.terminal && intent.dates.contains(key.date))) {
+              snapshot.classifyKey(key.date, key.type) !=
+                  AiHistoryKeyStatus.saved ||
+              (intent != null &&
+                  !intent.terminal &&
+                  intent.dates.contains(key.date))) {
             return AiHistoryCommitStatus.blocked;
           }
         }

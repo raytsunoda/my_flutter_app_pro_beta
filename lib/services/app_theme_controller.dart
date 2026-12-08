@@ -3,6 +3,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// Stores only the appearance preference; existing app preferences are untouched.
 class AppThemeController extends ChangeNotifier {
+  AppThemeController({Future<SharedPreferences> Function()? preferences})
+    : _preferences = preferences ?? SharedPreferences.getInstance;
+
+  final Future<SharedPreferences> Function() _preferences;
   static final AppThemeController instance = AppThemeController();
   static const preferenceKey = 'proai_dark_mode_enabled_v1';
 
@@ -15,7 +19,7 @@ class AppThemeController extends ChangeNotifier {
 
   Future<void> load() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _preferences();
       _mode = prefs.getBool(preferenceKey) == true
           ? ThemeMode.dark
           : ThemeMode.light;
@@ -34,7 +38,7 @@ class AppThemeController extends ChangeNotifier {
     notifyListeners();
     try {
       final nextIsDark = !isDark;
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _preferences();
       final saved = await prefs.setBool(preferenceKey, nextIsDark);
       if (!saved) return false;
       _mode = nextIsDark ? ThemeMode.dark : ThemeMode.light;

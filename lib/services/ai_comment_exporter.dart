@@ -1,3 +1,6 @@
+import 'managed_product_platform.dart';
+import 'legacy_data_boundary.dart';
+import '../gen_l10n/app_localizations.dart';
 // lib/services/ai_comment_exporter.dart
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -6,7 +9,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'ai_comment_service.dart';
 import 'ai_history_store.dart';
-import 'data_file_boundary.dart';
 import 'managed_app_data.dart';
 import 'package:my_flutter_app_pro/utils/csv_loader.dart';
 
@@ -17,6 +19,8 @@ class AiCommentExporter {
   static Future<void> exportCsv(BuildContext context, {ManagedAiHistoryReader? reader, ManagedAppData? managed}) async {
     if (!context.mounted) return;
     final scope = ManagedAppScope.of(context);
+    final platform = ManagedProductScope.of(context)?.platform;
+    if (platform != null && scope == null) return;
     if (scope != null && managed != null && !identical(scope, managed)) return;
     final resolved = ManagedAppScope.resolve(context, reader, (area) => area.reader, listen: false);
     if (resolved.blocked) return;
@@ -34,7 +38,7 @@ class AiCommentExporter {
       if (rows.isEmpty) {
         if (!context.mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('AIコメント履歴はありません')),
+          SnackBar(content: Text(AppLocalizations.of(context).managedAiExportEmpty)),
         );
         return;
       }
@@ -43,16 +47,21 @@ class AiCommentExporter {
       final bytes = _encodeUtf16LeWithBom(csv);
 
       if (managed != null) {
-        if (history != null && reader!.isCurrent(history)) await managed.shareCsv(bytes);
+        if (history != null && reader!.isCurrent(history) &&
+            identical(platform, ManagedProductScope.of(context)?.platform)) {
+          await (platform?.shareAi ?? managed.shareCsv)(bytes);
+        }
         return;
       }
 
       // 保存先: Documents
       final dir = await getApplicationDocumentsDirectory();
+      await LegacyDataBoundary.requireLegacy(directory: dir);
+      if (!ManagedAppScope.stillCurrent(context, scope)) return;
       final stamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
       final filename = 'ai_comments_$stamp.csv'; // 拡張子はCSVのままでOK（中身はUTF-16LE）
       if (history != null && !reader!.isCurrent(history)) return;
-      final file = DataFileBoundary(dir).file(filename);
+      final file = await LegacyDataBoundary.aiFile(dir, filename);
       await file.writeAsBytes(bytes, flush: true);
 
       if (history != null && !reader!.isCurrent(history)) return;
@@ -64,13 +73,12 @@ class AiCommentExporter {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('書き出し完了: $filename')),
       );
-    } catch (e) {
+    } catch (_) {
       if (!context.mounted) return;
       showDialog(
         context: context,
         builder: (_) => AlertDialog(
-          title: const Text('書き出しエラー'),
-          content: Text(e.toString()),
+          title: Text(AppLocalizations.of(context).aiHistoryUnavailable),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop(),

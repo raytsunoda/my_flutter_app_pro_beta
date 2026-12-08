@@ -1,3 +1,4 @@
+import '../services/managed_product_platform.dart';
 import '../services/managed_app_data.dart';
 // lib/screens/home_screen.dart
 import 'package:flutter/material.dart';
@@ -46,8 +47,15 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     final managed = ManagedAppScope.of(context);
     if (managed != null) {
-      _isPro = managed.isPro();
+      final platform = ManagedProductScope.of(context)?.platform;
+      _isPro = platform?.purchases.isPro() ?? managed.isPro();
       _showProBanner = false;
+      if (platform != null) {
+        platform.preferences().then((prefs) {
+          if (!mounted || !identical(platform, ManagedProductScope.of(context)?.platform)) return;
+          setState(() => _showProBanner = !(prefs.getBool('dismiss_pro_banner') ?? false));
+        }).catchError((Object _) {});
+      }
       return;
     }
     _loadVersion();
@@ -112,6 +120,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final purchases = ProductPurchases.of(context);
     final t = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
@@ -200,8 +209,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
 
         actions: [
-          if (ManagedAppScope.of(context) == null) const ThemeToggleButton(),
-          if (ManagedAppScope.of(context) == null && PurchaseConfig.ENABLED)
+          if (ManagedAppScope.of(context) == null || ManagedProductScope.of(context) != null)
+            const ThemeToggleButton(),
+          if (purchases != null && PurchaseConfig.ENABLED)
             IconButton(
             //  tooltip: 'アプリ内課金の管理',
               tooltip: t.homeIapManageTooltip,
@@ -258,12 +268,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
               const SizedBox(height: 12),
 
-              if (ManagedAppScope.of(context) == null) ValueListenableBuilder<bool>(
-                valueListenable: PurchaseService.I.hasPro,
+              if (purchases != null) ValueListenableBuilder<bool>(
+                valueListenable: purchases.hasPro,
                 builder: (context, hasPro, _) {
                   if (hasPro) return const SizedBox.shrink();
                   return ElevatedButton(
-                    onPressed: ManagedAppScope.of(context) != null ? null : () async {
+                    onPressed: () async {
                       await openPaywall(context, mode: PaywallMode.enable);
                     },
                     child: Text(t.homeEnableProButton),
@@ -287,9 +297,9 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
 
       // テストを楽にするため、DEV_FORCE_PRO でもカードを出す
-      bottomNavigationBar: ManagedAppScope.of(context) == null && (PurchaseConfig.ENABLED || PurchaseConfig.DEV_FORCE_PRO)
+      bottomNavigationBar: purchases != null && (PurchaseConfig.ENABLED || PurchaseConfig.DEV_FORCE_PRO)
           ? ValueListenableBuilder<bool>(
-        valueListenable: PurchaseService.I.hasPro,
+        valueListenable: purchases.hasPro,
         builder: (context, hasPro, _) {
           // Pro未購入 もしくは DEV_FORCE_PRO のときに表示
           final showCard = (!hasPro) || PurchaseConfig.DEV_FORCE_PRO || !kReleaseMode;

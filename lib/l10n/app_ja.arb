@@ -599,5 +599,9 @@
   },
   "aiBulkDeleteChanged": "安全のため削除を中止しました。削除したいコメントをもう一度選択してください。",
   "aiBulkDeleteFailed": "AIコメントを削除できませんでした。",
-  "aiBulkDeleteUnverified": "AIコメントが削除されたか確認できませんでした。"
+  "aiBulkDeleteUnverified": "AIコメントが削除されたか確認できませんでした。",
+  "managedDailyExportTitle": "日々の記録を書き出す（CSV）",
+  "managedDailyRestoreTitle": "日々の記録を復元する",
+  "managedAiExportTitle": "AIコメント履歴を書き出す（CSV）",
+  "managedAiExportEmpty": "書き出せるAIコメントはありません。"
 }

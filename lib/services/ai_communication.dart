@@ -74,12 +74,14 @@ abstract final class AiCommunication {
     Map<String, dynamic> body, {
     required String Function(String) formatComment,
     AiLocalAddressSource? localAddress,
+    http.Client Function()? clientFactory,
   }) async {
     return _send(
       url,
       body,
       formatComment,
       localAddress,
+      clientFactory,
       const Duration(seconds: 30),
       0,
     );
@@ -90,12 +92,14 @@ abstract final class AiCommunication {
     Map<String, dynamic> body, {
     required String Function(String) formatComment,
     AiLocalAddressSource? localAddress,
+    http.Client Function()? clientFactory,
   }) async {
     return _send(
       url,
       body,
       formatComment,
       localAddress,
+      clientFactory,
       const Duration(seconds: 12),
       2,
     );
@@ -106,6 +110,7 @@ abstract final class AiCommunication {
     Map<String, dynamic> body,
     String Function(String) formatComment,
     AiLocalAddressSource? localAddress,
+    http.Client Function()? clientFactory,
     Duration timeout,
     int retries,
   ) async {
@@ -127,7 +132,7 @@ abstract final class AiCommunication {
       try {
         final AiCommunicationResult failure;
         try {
-          final client = http.Client();
+          final client = clientFactory?.call() ?? http.Client();
           var closed = false;
           close = () {
             if (closed) return;
@@ -148,7 +153,11 @@ abstract final class AiCommunication {
             return const AiCommunicationGenerationHeld();
           }
           final response = await client
-              .post(Uri.parse(url), headers: _headers, body: encoded)
+              .post(
+                Uri.parse(url),
+                headers: _headers,
+                body: utf8.encode(encoded),
+              )
               .timeout(timeout);
           final after = request.stop;
           if (after != null) return AiCommunicationConsentBlocked(after);

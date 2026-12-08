@@ -7,7 +7,10 @@ import 'package:path/path.dart' as p;
 /// Checks paths immediately before I/O. Dart's path-based file API cannot
 /// exclude a concurrent replacement between a check and the system call.
 final class DataFileBoundary {
-  DataFileBoundary(Directory directory) : root = _absolute(directory.path);
+  DataFileBoundary(Directory directory, {this.beforeFileAccess})
+    : root = _absolute(directory.path);
+
+  final void Function()? beforeFileAccess;
 
   final String root;
 
@@ -47,6 +50,7 @@ final class DataFileBoundary {
   }
 
   File _checkFile(String path) {
+    beforeFileAccess?.call();
     final absolute = _checkedPath(path);
     if (absolute == root) throw const FileSystemException('Expected a file');
     checkDirectory(p.dirname(absolute));
@@ -137,8 +141,12 @@ final class _DataFile implements File {
   @override
   Future<FileStat> stat() async => _file.stat();
   @override
-  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async =>
-      _file.open(mode: mode);
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
+    if (boundary.beforeFileAccess != null) {
+      throw const FileSystemException('Guarded files do not expose raw handles');
+    }
+    return _file.open(mode: mode);
+  }
   @override
   Future<int> length() async => _file.length();
   @override

@@ -1,11 +1,13 @@
 import 'managed_app_data.dart';
 // lib/services/notification_service.dart
 import 'dart:developer' as dev;
+import 'dart:convert';
+import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:awesome_notifications/awesome_notifications.dart';
 import '../screens/ai_comment_history_screen.dart';
-import 'dart:ui' show PlatformDispatcher; // ★追加
+import 'dart:ui' show IsolateNameServer, PlatformDispatcher, RootIsolateToken; // ★追加
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -93,6 +95,88 @@ class NotificationService {
 
 
   /// 初期化：**runApp の前**に1度だけ呼び出す
+  static const _routePortName = 'h3-managed-notification-route';
+  static const _queuedRouteKey = 'managed_notification_route_v1';
+  static RawReceivePort? _managedRoutePort;
+  static Map<String, String>? _managedPendingRoute;
+
+  static Future<void> initManaged(GlobalKey<NavigatorState> navigatorKey) async {
+    if (RootIsolateToken.instance == null) {
+      throw StateError('Notification routes require the root isolate');
+    }
+    if (_managedRoutePort == null) {
+      final inbound = RawReceivePort((Object? payload) {
+        if (payload is Map<String, String>) _receiveManagedRoute(payload);
+      })..keepIsolateAlive = false;
+      if (!IsolateNameServer.registerPortWithName(inbound.sendPort, _routePortName)) {
+        inbound.close();
+        throw StateError('Notification route owner already exists');
+      }
+      _managedRoutePort = inbound;
+    }
+    await init(navigatorKey);
+  }
+
+  static Map<String, String> _managedRoute(Map<String, String?> payload) {
+    final target = payload['navigate'] ?? payload['route'];
+    final route = switch (target) {
+      'history' || '/history' => '/history',
+      'nav' || '/nav' => '/nav',
+      _ => '/',
+    };
+    final tab = payload['tab'] ?? payload['target'];
+    return {
+      'route': route,
+      if (tab != null && const {'daily','weekly','monthly','input','tips','home'}.contains(tab)) 'tab': tab,
+    };
+  }
+
+  static void _receiveManagedRoute(Map<String, String> payload) {
+    if (!_goByPayload(payload)) _managedPendingRoute = payload;
+  }
+
+  static Future<void> consumeManagedActions(bool initial) async {
+    final action = initial
+        ? await AwesomeNotifications().getInitialNotificationAction(removeFromActionEvents: true)
+        : null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final queued = prefs.getString(_queuedRouteKey);
+    final pending = _managedPendingRoute;
+    final earlyAction = _pendingAction;
+    Map<String, String>? payload;
+    if (action != null) {
+      payload = _managedRoute(action.payload ?? const {});
+    } else if (pending != null) {
+      payload = pending;
+    } else if (earlyAction != null) {
+      payload = _managedRoute(earlyAction.payload ?? const {});
+    } else if (queued != null) {
+      try {
+        final decoded = jsonDecode(queued);
+        if (decoded is Map<String, dynamic>) {
+          payload = _managedRoute({
+            'route': decoded['route'] is String ? decoded['route'] as String : null,
+            'tab': decoded['tab'] is String ? decoded['tab'] as String : null,
+          });
+        }
+      } on FormatException {
+        await prefs.remove(_queuedRouteKey);
+      }
+    }
+    if (payload != null) {
+      if (_goByPayload(payload)) {
+        if (identical(_managedPendingRoute, pending)) _managedPendingRoute = null;
+        if (identical(_pendingAction, earlyAction)) _pendingAction = null;
+        if (queued != null) await prefs.remove(_queuedRouteKey);
+      } else {
+        _managedPendingRoute = payload;
+      }
+    } else if (!await consumeNotificationFallbackIfNeeded()) {
+      await consumeDateBasedAiCommentFallbackIfNeeded();
+    }
+  }
+
   static Future<void> init(GlobalKey<NavigatorState> navigatorKey) async {
     _navKey = navigatorKey;
 
@@ -194,10 +278,20 @@ class NotificationService {
 
   @pragma('vm:entry-point')
   static Future<void> onActionReceivedMethod(ReceivedAction action) async {
+    final port = IsolateNameServer.lookupPortByName(_routePortName);
+    if (port != null) {
+      port.send(_managedRoute(action.payload ?? const {}));
+      return;
+    }
+
     print('[notif] onAction received');
 
 
     final prefs = await SharedPreferences.getInstance();
+    if (RootIsolateToken.instance == null) {
+      await prefs.setString(_queuedRouteKey, jsonEncode(_managedRoute(action.payload ?? const {})));
+      return;
+    }
     await prefs.setString('last_notification_payload', action.payload.toString());
     await prefs.setString('last_notification_route', action.payload?['route'] ?? '');
     await prefs.setString('last_notification_tab', action.payload?['tab'] ?? '');
@@ -284,6 +378,7 @@ class NotificationService {
   }) {
 
 
+    if (_managedRoutePort != null) payload = _managedRoute(payload);
     final nav = _navKey?.currentState;
     if (nav == null) return false;
 
@@ -376,6 +471,16 @@ class NotificationService {
       return true;
     }
 
+    if (_managedRoutePort != null && route == '/nav') {
+      final destination = switch (tab) {
+        'input' => '/managed-input',
+        'tips' => '/managed-tips',
+        'home' => '/',
+        _ => '/nav',
+      };
+      nav.pushNamed(destination);
+      return true;
+    }
     nav.pushNamed(route, arguments: {'initialTab': tab});
     return true;
   }

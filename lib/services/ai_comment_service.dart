@@ -4,6 +4,7 @@ import 'ai_communication.dart';
 import 'ai_consent.dart';
 import 'ai_local_address.dart';
 import 'package:intl/intl.dart';
+import 'package:http/http.dart' as http;
 import '../utils/csv_loader.dart';
 import 'ai_history_generation_service.dart';
 import 'ai_history_store.dart';
@@ -771,17 +772,114 @@ static const _csvName = 'HappinessLevelDB1_v2.csv';
   }
 
 // === 日次のAIコメント生成（OpenAI使用）—ボリューム1.5倍 & 伴走トーン強化 ===
+  /// Uses only the daily bytes admitted for the current managed ticket.
+  static Future<AiHistoryDraftOutcome> generateFromManagedRows(
+    AiHistoryKey key,
+    List<List<String>> matrix, {
+    required DateTime now,
+    required Future<String?> Function() localName,
+    required http.Client Function() clientFactory,
+  }) async {
+    final request = AiConsentRequest.current;
+    final guard = AiGenerationSendGuard.current;
+    if (!AiConsentRequest.inManagedRequest ||
+        request == null ||
+        request.stop != null ||
+        guard == null ||
+        !guard.isCurrent() ||
+        matrix.length < 2) {
+      return const AiHistoryDraftNotEligible();
+    }
+    final date = DateFormat('yyyy/MM/dd').parseStrict(key.date);
+    String? dayOf(List<String> row) =>
+        row.length == 18
+            ? normalizeAiHistoryKey(row.first, 'daily')?.date
+            : null;
+    final AiCommunicationResult result;
+    if (key.type == 'daily') {
+      final matching = matrix.skip(1).where((row) => dayOf(row) == key.date);
+      if (matching.length != 1) return const AiHistoryDraftNotEligible();
+      final row = matching.single;
+      result = await _requestDailyResult(
+        displayDate: date,
+        memo: row[17],
+        managedMaterials: (
+          score: row[1],
+          radar: [
+            for (final i in [4, 3, 2]) double.tryParse(row[i]) ?? 0.0,
+          ],
+          thanks: row.sublist(14, 17),
+        ),
+        localName: localName,
+        clientFactory: clientFactory,
+      );
+    } else {
+      final weekly = key.type == 'weekly';
+      if (!(weekly
+          ? _canCreateWeeklyFor(date, now)
+          : key.type == 'monthly' && _canCreateMonthlyFor(date, now))) {
+        return const AiHistoryDraftNotEligible();
+      }
+      final start =
+          weekly
+              ? DateTime(date.year, date.month, date.day - 6)
+              : DateTime(date.year, date.month);
+      final startDay = _fmt(start);
+      final rows =
+          matrix.skip(1).where((row) {
+            final day = dayOf(row);
+            return day != null &&
+                day.compareTo(startDay) >= 0 &&
+                day.compareTo(key.date) <= 0;
+          }).toList();
+      if (!rows.any(
+        (row) =>
+            row[17].trim().isNotEmpty ||
+            [
+              1,
+              2,
+              3,
+              4,
+            ].any((column) => double.tryParse(row[column].trim()) != null),
+      )) {
+        return const AiHistoryDraftNotEligible();
+      }
+      result = await _requestPeriodResult(
+        startDate: start,
+        endDate: date,
+        type: key.type,
+        managedRows: rows,
+        localName: localName,
+        clientFactory: clientFactory,
+      );
+    }
+    return switch (result) {
+      AiCommunicationFailure() => AiHistoryDraftFailure(result),
+      AiCommunicationSuccess(:final comment) => AiHistoryDraft(
+        key.type == 'daily'
+            ? comment
+            : comment.replaceAll(RegExp(r'\r\n|\r|\n'), ' ').trim(),
+      ),
+    };
+  }
+
   static Future<AiCommunicationResult> _requestDailyResult({
     required DateTime displayDate,
     required String memo,
+    ({String score, List<double> radar, List<String> thanks})? managedMaterials,
+    Future<String?> Function()? localName,
+    http.Client Function()? clientFactory,
   }) async {
+    if (AiConsentRequest.inManagedRequest && managedMaterials == null) {
+      return const AiCommunicationGenerationHeld();
+    }
     final stop = (AiConsentRequest.current ?? AiConsentRequest.capture(null)).stop;
     if (stop != null) return AiCommunicationConsentBlocked(stop);
     // 材料をCSVから取得（既存CsvLoaderユーティリティを最大活用）
     final ymdLabel = DateFormat('yyyy/MM/dd').format(displayDate);
-    final scoreStr = await CsvLoader.loadHappinessScoreForDate(displayDate, readOnly: true); // 幸せ感(0-100)
-    final radar    = await CsvLoader.loadRadarScoresForDate(displayDate, readOnly: true);    // [睡眠の質, ウォーキング分, ストレッチ分]
-    final thanks   = await CsvLoader.loadGratitudeForDate(displayDate, readOnly: true);      // 文字列リスト（最大3想定）
+    final scoreStr = managedMaterials?.score ?? await CsvLoader.loadHappinessScoreForDate(displayDate, readOnly: true); // 幸せ感(0-100)
+    final radar    = managedMaterials?.radar ?? await CsvLoader.loadRadarScoresForDate(displayDate, readOnly: true);    // [睡眠の質, ウォーキング分, ストレッチ分]
+    final thanks   = managedMaterials?.thanks ?? await CsvLoader.loadGratitudeForDate(displayDate, readOnly: true);      // 文字列リスト（最大3想定）
 
 
     // 表示用の見栄えは別で扱い、プロンプトには空なら渡さない
@@ -945,8 +1043,9 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
         'languageCode': effectiveLang,
       },
       formatComment: (text) => text,
+      clientFactory: clientFactory,
       localAddress: () async => (
-        name: await UserPrefs.getDisplayName(),
+        name: await (localName ?? UserPrefs.getDisplayName)(),
         languageCode: effectiveLang,
       ),
     );
@@ -964,7 +1063,13 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
     required DateTime startDate,
     required DateTime endDate,
     required String type,
+    List<List<String>>? managedRows,
+    Future<String?> Function()? localName,
+    http.Client Function()? clientFactory,
   }) async {
+    if (AiConsentRequest.inManagedRequest && managedRows == null) {
+      return const AiCommunicationGenerationHeld();
+    }
     final stop = (AiConsentRequest.current ?? AiConsentRequest.capture(null)).stop;
     if (stop != null) return AiCommunicationConsentBlocked(stop);
     // final locale = PlatformDispatcher.instance.locale;
@@ -972,7 +1077,7 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
 
 
     // 期間データの読み出し（従来ロジックを活用）
-    final rows = await CsvLoader.loadCsvDataBetween(startDate, endDate, readOnly: true);
+    final rows = managedRows ?? await CsvLoader.loadCsvDataBetween(startDate, endDate, readOnly: true);
 
     // 定量（そのままの値を平均化）
     final happinessList = rows
@@ -1192,8 +1297,9 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
       {'kind': type, 'prompt': prompt, 'languageCode': effectiveLang},
       formatComment: (text) =>
           _ensureGratitudeMention(text, gratitudeCues, lang: effectiveLang),
+      clientFactory: clientFactory,
       localAddress: () async => (
-        name: await UserPrefs.getDisplayName(),
+        name: await (localName ?? UserPrefs.getDisplayName)(),
         languageCode: effectiveLang,
       ),
     );

@@ -41,6 +41,8 @@ enum AiHistoryStatus {
   mainUnreadable,
 }
 
+enum AiInputEvidenceStatus { absent, verified, unverified }
+
 enum AiHistorySourceStatus { missing, valid, corrupt, unreadable }
 
 enum AiHistoryKeyStatus { saved, missing, legacyBackupOnly, deleted, blocked }
@@ -127,6 +129,21 @@ class AiHistorySnapshot {
   final List<Map<String, String>> rows;
   final _GenerationBoundary? _generationBoundary;
   bool get hasGenerationBoundary => _generationBoundary != null;
+  bool get generationBoundaryBlocked => _generationBoundary?.futureConflict ?? false;
+
+  /// A missing input proof is expected before the first native entry.
+  Future<AiInputEvidenceStatus> inspectInputEvidence(AiHistoryStore store) async {
+    if (!(await store._readFile(_pendingInputEvidenceFile)).missing) {
+      return AiInputEvidenceStatus.unverified;
+    }
+    if ((await store._readFile(_inputEvidenceFile)).missing) {
+      return AiInputEvidenceStatus.absent;
+    }
+    final daily = (await store._readFile(DailyAiDeletionService.dailyFile)).bytes;
+    return await _readInputEvidence(store, this, daily) == null
+        ? AiInputEvidenceStatus.unverified
+        : AiInputEvidenceStatus.verified;
+  }
   final Set<AiHistoryKey> _deletedKeys;
   final Set<AiHistoryKey> _backupKeys;
   final Set<AiHistoryKey?> _activeKeys;
@@ -171,10 +188,12 @@ class AiHistoryStore {
     this.directory, {
     this.generationClock,
     this.verifiedFreshInstallation = false,
+    this.allowGeneratedWrites = true,
   }) : boundary = DataFileBoundary(directory);
 
   final DateTime Function()? generationClock;
   final bool verifiedFreshInstallation;
+  final bool allowGeneratedWrites;
 
   final DataFileBoundary boundary;
 

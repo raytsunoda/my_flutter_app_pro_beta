@@ -1,3 +1,4 @@
+import '../services/managed_product_platform.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
@@ -8,7 +9,6 @@ import 'package:my_flutter_app_pro/ui/common_error_dialog.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../gen_l10n/app_localizations.dart';
 import '../ui/app_theme_colors.dart';
-import '../services/managed_app_data.dart';
 
 
 
@@ -16,7 +16,7 @@ enum PaywallMode { enable, manage }
 
 
 Future<void> openPaywall(BuildContext context, {required PaywallMode mode}) async {
-  if (!context.mounted || ManagedAppScope.of(context) != null) return;
+  if (!context.mounted || ProductPurchases.of(context) == null) return;
   debugPrint('[paywall] openPaywall PUSH mode=$mode');
 
   // BottomSheetではなく「画面遷移」で確実に見せる（Apple確認にも十分）
@@ -85,7 +85,8 @@ class _PaywallSheetState extends State<PaywallSheet> {
 
   @override
   Widget build(BuildContext context) {
-    if (ManagedAppScope.of(context) != null) return const SizedBox.shrink();
+    final purchases = ProductPurchases.of(context);
+    if (purchases == null) return const SizedBox.shrink();
     final t = AppLocalizations.of(context)!;
     final mode = widget.mode;
     // final title = mode == PaywallMode.enable ? 'Proを有効化' : 'アプリ内課金の管理';
@@ -103,7 +104,7 @@ class _PaywallSheetState extends State<PaywallSheet> {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
         child: FutureBuilder<ProductDetailsResponse>(
-          future: InAppPurchase.instance.queryProductDetails(ids),
+          future: purchases.products(ids),
           builder: (context, snap) {
             // ★ まずはログに必ず出す（何も起きていないのを防ぐ）
             debugPrint('[paywall] FB state=${snap.connectionState} '
@@ -230,7 +231,10 @@ class _PaywallSheetState extends State<PaywallSheet> {
                         GestureDetector(
                           onTap: () async {
                             final uri = Uri.parse('https://www.happiness-h3.com/terms');
-                            final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+                            if (ProductPurchases.of(context)?.hasPro != purchases.hasPro) return;
+                            final product = ManagedProductScope.of(context);
+                            final ok = await (product?.platform.openLink(uri) ??
+                                launchUrl(uri, mode: LaunchMode.externalApplication));
                             if (!ok) {
                               debugPrint('[paywall] could not launch $uri');
                             }
@@ -253,7 +257,10 @@ class _PaywallSheetState extends State<PaywallSheet> {
                         GestureDetector(
                           onTap: () async {
                             final uri = Uri.parse('https://www.happiness-h3.com/privacy-policy');
-                            final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+                            if (ProductPurchases.of(context)?.hasPro != purchases.hasPro) return;
+                            final product = ManagedProductScope.of(context);
+                            final ok = await (product?.platform.openLink(uri) ??
+                                launchUrl(uri, mode: LaunchMode.externalApplication));
                             if (!ok) {
                               debugPrint('[paywall] could not launch $uri');
                             }
@@ -296,8 +303,8 @@ class _PaywallSheetState extends State<PaywallSheet> {
                         ? null
                         : () {
                       PLog.info('tap: monthly');
-                      if (ManagedAppScope.of(context) != null) return;
-                      PurchaseService.I.buy(monthly);  // ← これだけでOK（内部でUI/結果処理）
+                      if (ProductPurchases.of(context)?.hasPro != purchases.hasPro) return;
+                      purchases.buy(monthly);  // ← これだけでOK（内部でUI/結果処理）
                     },
                     child: Text(
                   //    monthly == null ? '¥500 / 月（準備中）' : '${monthly.price} / 月で月額プラン有効化',
@@ -313,8 +320,8 @@ class _PaywallSheetState extends State<PaywallSheet> {
                         ? null
                         : () {
                       PLog.info('tap: yearly');
-                      if (ManagedAppScope.of(context) != null) return;
-                      PurchaseService.I.buy(yearly);   // ← 同上
+                      if (ProductPurchases.of(context)?.hasPro != purchases.hasPro) return;
+                      purchases.buy(yearly);   // ← 同上
                     },
                     child: Text(
                       // yearly == null ? '¥4,800（年額プラン・準備中）' : '${yearly.price} /年で年額プラン有効化',
@@ -337,10 +344,10 @@ class _PaywallSheetState extends State<PaywallSheet> {
                         if (!mounted) return;
                         try {
                           setState(() => _restoring = true);
-                          if (ManagedAppScope.of(context) != null) return;
-                          await PurchaseService.I.restoreWithUI(context);
+                          if (ProductPurchases.of(context)?.hasPro != purchases.hasPro) return;
+                          await purchases.restore(context);
                         // ✅ 復元でProが有効になったら、このPaywallを閉じて呼び出し元へ戻す
-                          if (mounted && PurchaseService.I.isProEffective) {
+                          if (mounted && purchases.isPro()) {
                             Navigator.of(context).pop(true); // bottom sheet close
                           }
 
@@ -360,8 +367,8 @@ class _PaywallSheetState extends State<PaywallSheet> {
                     TextButton(
                       onPressed: () async {
                         try {
-                          if (ManagedAppScope.of(context) != null) return;
-                          await PurchaseService.I.openManage();
+                          if (ProductPurchases.of(context)?.hasPro != purchases.hasPro) return;
+                          await purchases.openManage();
                         } catch (e, st) {
                           debugPrint('[manage] ui error: $e\n$st');
                           if (mounted) await showCommonErrorDialog(context);
@@ -377,7 +384,7 @@ class _PaywallSheetState extends State<PaywallSheet> {
                 const SizedBox(height: 8),
                 if (PurchaseConfig.ENABLED)
                   ValueListenableBuilder<bool>(
-                    valueListenable: PurchaseService.I.hasPro,
+                    valueListenable: purchases.hasPro,
                     builder: (_, hasPro, __) => AnimatedOpacity(
                       duration: const Duration(milliseconds: 200),
                       opacity: hasPro ? 1.0 : 0.0,

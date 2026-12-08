@@ -528,5 +528,9 @@
   "aiBulkDeleteDone": "{count, plural, one{1 AI comment deleted.} other{{count} AI comments deleted.}}",
   "aiBulkDeleteChanged": "Deletion was stopped for safety. Please select the comments you wish to delete again.",
   "aiBulkDeleteFailed": "Could not delete the AI comments.",
-  "aiBulkDeleteUnverified": "Could not verify whether the AI comments were deleted."
+  "aiBulkDeleteUnverified": "Could not verify whether the AI comments were deleted.",
+  "managedDailyExportTitle": "Export daily records (CSV)",
+  "managedDailyRestoreTitle": "Restore daily records",
+  "managedAiExportTitle": "Export AI comment history (CSV)",
+  "managedAiExportEmpty": "There are no AI comments to export."
 }

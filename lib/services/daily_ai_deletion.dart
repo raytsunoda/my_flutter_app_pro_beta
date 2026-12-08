@@ -256,7 +256,12 @@ Future<bool> _deletionHolds(AiHistoryStore store, AiHistoryKey key) async {
 /// Explicit composition for a managed area. Production still uses the legacy
 /// path. All daily writers in a managed area must enter this same boundary.
 final class DailyAiDeletionService {
-  const DailyAiDeletionService(this._writer);
+  const DailyAiDeletionService(
+    this._writer, {
+    this.protectMissingWithRecovery = false,
+  });
+
+  final bool protectMissingWithRecovery;
 
   static const intentFile = 'daily_ai_delete_intent_v1.json';
   static const markerFile = 'daily_ai_delete_marker_v1';
@@ -313,6 +318,14 @@ final class DailyAiDeletionService {
           (original != null && missingOnly)) {
         return const DailyWriteResult(false);
       }
+      if (protectMissingWithRecovery &&
+          original == null &&
+          await _writer.store.boundary
+              .checkDirectory(_writer.store.directory.path)
+              .list(followLinks: false)
+              .any((entry) => isDailyRecoveryEntry(p.basename(entry.path)))) {
+        return const DailyWriteResult(false);
+      }
       if (original != null) _dailySelection(original, const {});
       if (expected != null &&
           (!identical(expected._owner, owner) ||
@@ -365,6 +378,44 @@ final class DailyAiDeletionService {
     }
   });
 
+  /// Capture the exact daily bytes whose proof was checked for this request.
+  Future<List<int>?> readGenerationDaily(AiHistoryGenerationTicket ticket) =>
+      _ordered((owner) async {
+        final store = _writer.store;
+        final request = AiConsentRequest.current;
+        if (request == null ||
+            request.stop != null ||
+            owner.ownerWriter.generationConsent == null ||
+            !request.belongsTo(owner.ownerWriter.generationConsent) ||
+            ticket._area != owner.area ||
+            ticket._policyRevision != owner._generationRevision ||
+            ticket._inputId == null ||
+            await _deletionHolds(store, ticket.key))
+          return null;
+        final snapshot = await store.readSnapshot(
+          marker: await _writer.markers.read(),
+        );
+        if (snapshot.inspection.managementId != ticket.managementId ||
+            snapshot.classifyKey(ticket.key.date, ticket.key.type) !=
+                AiHistoryKeyStatus.missing) {
+          return null;
+        }
+        final bytes = await _readDailyBytes();
+        if (bytes == null ||
+            (await _eligibleInput(
+                  store,
+                  snapshot,
+                  ticket.key,
+                  dailyBytes: bytes,
+                ))?.id !=
+                ticket._inputId) {
+          return null;
+        }
+        if (request.stop != null) return null;
+        owner._materialRequests[ticket] = request;
+        return List<int>.unmodifiable(bytes);
+      });
+
   Future<DailyRecordVersion?> readDailyVersion() => _ordered((owner) async {
     try {
       final bytes = await _readDailyBytes();
@@ -380,6 +431,14 @@ final class DailyAiDeletionService {
 
   static const dailyBackup = '$dailyFile.bak';
   static const previousDailyBackup = '$dailyFile.bak.prev';
+
+  static bool isDailyRecoveryEntry(String name) {
+    final lower = name.toLowerCase();
+    return lower == dailyBackup.toLowerCase() ||
+        lower == previousDailyBackup.toLowerCase() ||
+        lower.startsWith('.daily-before-restore-') ||
+        lower.startsWith('.daily-damaged-');
+  }
 
   static const _restoreArchivePrefix = '.daily-before-restore-';
 

@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../gen_l10n/app_localizations.dart';
 import '../services/ai_consent.dart';
 import '../services/managed_app_data.dart';
+import '../services/managed_product_platform.dart';
 
 enum _AiPrivacyState { before, active, declined, stopped, paused }
 
@@ -47,22 +48,31 @@ void _notice(BuildContext context, String message) {
   )?.showSnackBar(SnackBar(content: Text(message)));
 }
 
-Widget _policyLink(AppLocalizations t, {required bool isolated}) => TextButton(
-  onPressed:
-      isolated
-          ? null
-          : () async {
-            try {
-              await launchUrl(
-                Uri.parse(_policyUrl),
-                mode: LaunchMode.externalApplication,
-              );
-            } catch (_) {
-              // Link handling is independent of the consent decision.
-            }
-          },
-  child: Text(t.aiPrivacyPolicy),
-);
+Widget _policyLink(
+  BuildContext context,
+  AppLocalizations t, {
+  required bool isolated,
+}) {
+  final openLink = ManagedProductScope.of(context)?.platform.openLink;
+  return TextButton(
+    onPressed:
+        isolated && openLink == null
+            ? null
+            : () async {
+              try {
+                final uri = Uri.parse(_policyUrl);
+                if (openLink != null) {
+                  await openLink(uri);
+                } else {
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                }
+              } catch (_) {
+                // Link handling is independent of the consent decision.
+              }
+            },
+    child: Text(t.aiPrivacyPolicy),
+  );
+}
 
 Future<bool?> _choice(
   BuildContext context, {
@@ -142,6 +152,7 @@ Future<AiConsentRequest?> requestAiUse(BuildContext context) async {
                 _heading(t.aiConsentChoiceTitle),
                 Text(t.aiConsentChoice),
                 _policyLink(
+                  context,
                   t,
                   isolated: scope != null || owner.usesIsolatedStore,
                 ),
@@ -286,6 +297,7 @@ class AiPrivacyStatus extends StatelessWidget {
                   child: Text(t.aiStop),
                 ),
               _policyLink(
+                context,
                 t,
                 isolated:
                     ManagedAppScope.of(context) != null ||

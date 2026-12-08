@@ -1,3 +1,4 @@
+import '../services/managed_product_platform.dart';
 import '../services/managed_app_data.dart';
 import 'package:flutter/material.dart';
 import '../services/app_theme_controller.dart';
@@ -9,8 +10,9 @@ class ThemeToggleButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (ManagedAppScope.of(context) != null) return const SizedBox.shrink();
-    final themeController = controller ?? AppThemeController.instance;
+    final product = ManagedProductScope.of(context);
+    if (ManagedAppScope.of(context) != null && product == null) return const SizedBox.shrink();
+    final themeController = product?.platform.theme ?? controller ?? AppThemeController.instance;
     final isJa = Localizations.localeOf(context).languageCode == 'ja';
     return ListenableBuilder(
       listenable: themeController,
@@ -30,7 +32,8 @@ class ThemeToggleButton extends StatelessWidget {
                     ? null
                     : () async {
                       if (!context.mounted ||
-                          ManagedAppScope.of(context) != null) {
+                          !identical(product, ManagedProductScope.of(context)) ||
+                          (product == null && ManagedAppScope.of(context) != null)) {
                         return;
                       }
                       final saved = await themeController.toggle();
