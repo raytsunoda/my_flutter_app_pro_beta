@@ -107,7 +107,6 @@ final class ManagedAppData {
 
   static Future<ManagedStartupResult>? _production;
 
-  /// Dormant until the product routes can use the same owner and readiness.
   /// Call before any legacy file access, and never fall back on an unsafe result.
   static Future<ManagedStartupResult> forProduction() =>
       _production ??= _openProductionArea();
@@ -145,6 +144,9 @@ final class ManagedAppData {
 
   late final bool verifiedGenerationConnected;
   final ManagedPlatformAccess platformAccess;
+  bool get productionGenerationPaused =>
+      platformAccess == ManagedPlatformAccess.production &&
+      !verifiedGenerationConnected;
 
   final AiConsentService? consent;
   final AiHistoryStore store;
@@ -201,7 +203,12 @@ final class ManagedAppData {
     action, {
     bool Function()? canStart,
   }) => generation.withRequest(() async {
-    if (!isPro() || !await start() || canStart?.call() == false) return null;
+    if (productionGenerationPaused ||
+        !isPro() ||
+        !await start() ||
+        canStart?.call() == false) {
+      return null;
+    }
     return action(generation);
   });
 
@@ -210,6 +217,12 @@ final class ManagedAppData {
     String type,
   ) => writer.generationEligibility(day, type);
 
+  Future<AiPeriodCoverage?> firstPeriodOffer(String type) async {
+    final key = await writer.firstPeriodKey(type);
+    if (key == null) return null;
+    return (await writer.prepareGeneration(key.date, key.type))?.period;
+  }
+
   Future<({List<DateTime> dates, bool held, bool unavailable})> planBackfill(
     String type,
   ) async {
@@ -217,10 +230,12 @@ final class ManagedAppData {
     final dates = <DateTime>[];
     var held = false;
     var unavailable = false;
+    final firstPeriod = await writer.firstPeriodKey(type);
     for (final day in aiHistoryBackfillDates(rows, type)) {
       final key =
           '${day.year.toString().padLeft(4, '0')}/${day.month.toString().padLeft(2, '0')}/${day.day.toString().padLeft(2, '0')}';
       final result = await writer.generationEligibility(key, type);
+      if (key == firstPeriod?.date) continue;
       held |= result == AiGenerationEligibility.held;
       unavailable |= result == AiGenerationEligibility.unavailable;
       if (result == AiGenerationEligibility.allowed) dates.add(day);

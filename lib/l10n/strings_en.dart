@@ -24,9 +24,10 @@ class E {
 
   static const String menuTitle = 'Menu';
   static const String weeklyButton = 'Weekly reflection';
-  static const String weeklyNote = 'Note: New weekly comments are generated every Monday at 10:00. Today, only saved content is shown.';
+  static const String weeklyNote = 'You can generate a reflection on the previous week every Monday.';
   static const String monthlyButton = 'Monthly reflection';
-  static const String monthlyNote = 'Note: New monthly comments are generated on the 1st at 10:00. Today, only saved content is shown.';
+  static const String monthlyNote = 'You can generate a reflection on the previous month on the first day of each month.';
+  static const String firstPeriodNote = 'If eligible, you can also generate your first reflection later from the history screen.';
   static const String historyButton = '🗂 View comment history';
 
   // Favorite word dialog

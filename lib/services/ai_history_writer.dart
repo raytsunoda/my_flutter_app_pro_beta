@@ -228,12 +228,23 @@ class AiHistoryWriter {
         return AiGenerationEligibility.unavailable;
       }
       if (!_withinGenerationBoundary(boundary, key)) {
-        return AiGenerationEligibility.held;
+        if (await prepareGeneration(key.date, key.type) == null) {
+          return AiGenerationEligibility.held;
+        }
+        return AiGenerationEligibility.allowed;
       }
     }
     return await prepareGeneration(key.date, key.type) == null
         ? AiGenerationEligibility.notReady
         : AiGenerationEligibility.allowed;
+  }
+
+  Future<AiHistoryKey?> firstPeriodKey(String type) async {
+    final snapshot = await readSnapshot();
+    final boundary = snapshot._generationBoundary;
+    if (boundary == null || boundary.futureConflict ||
+        await _readFirstDayState(store, snapshot) == null) return null;
+    return _initialPeriodKey(boundary, type);
   }
 
   Future<AiHistoryReplacementTicket?> prepareReplacement(
@@ -423,6 +434,7 @@ class AiHistoryWriter {
       }
       final List<int> nextCsv;
       final List<Map<String, String>> expectedRows;
+      final periods = {...snapshot._periods};
       switch (effectiveMutation) {
         case null:
         case _InstallGenerationBoundary():
@@ -442,8 +454,7 @@ class AiHistoryWriter {
               (store.generationClock == null ||
                   ticket == null ||
                   ticket._inputId == null ||
-                  (await _eligibleInput(store, snapshot, key))?.id !=
-                      ticket._inputId)) {
+                  !ticket._matchesInput(await _eligibleInput(store, snapshot, key)))) {
             return AiHistoryCommitStatus.blocked;
           }
           if (ticket != null &&
@@ -477,6 +488,7 @@ class AiHistoryWriter {
             ...utf8.encode('${text.endsWith('\n') ? '' : eol}$line'),
           ];
           expectedRows = [...sourceRows, _parseRow(header, cells)];
+          if (ticket?.period case final coverage?) periods[key] = coverage;
         case _ReplaceAiHistoryComment(:final comment):
           if (policy != null ||
               replacement == null ||
@@ -513,6 +525,7 @@ class AiHistoryWriter {
                 : AiHistoryCommitStatus.committed;
           }
           deleted.addAll(targets);
+          periods.removeWhere((key, _) => targets.contains(key));
           ambiguous.removeAll(targets);
           expectedRows =
               sourceRows
@@ -540,6 +553,15 @@ class AiHistoryWriter {
           'schemaVersion': policy == null ? 1 : 2,
           ..._markerJson(nextMarker),
           if (policy != null) 'generationPolicy': policy.toJson(),
+          if (periods.isNotEmpty) 'periodCoverage': [
+            for (final entry in periods.entries)
+              {
+                'end': entry.key.date,
+                'type': entry.key.type,
+                'start': entry.value.start,
+                'days': entry.value.days,
+              },
+          ],
           'csvByteLength': nextCsv.length,
           'csvSha256': sha256.convert(nextCsv).toString(),
           'legacyAmbiguousKeys': [

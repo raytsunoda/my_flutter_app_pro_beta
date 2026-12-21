@@ -339,7 +339,9 @@ final class DailyAiDeletionService {
       final hadPolicy = _writer.store.generationClock != null;
       AiHistorySnapshot? snapshot;
       _InputEvidence? previous;
-      if (hadPolicy && nativeInputDate != null) {
+      if (hadPolicy &&
+          (nativeInputDate != null ||
+              await _file(_firstDayInputFile).exists())) {
         try {
           snapshot = await _writer.store.readSnapshot(
             marker: await _writer.markers.read(),
@@ -351,20 +353,33 @@ final class DailyAiDeletionService {
           );
         } on Exception {
           // AI evidence is optional for the daily save.
+        } on StateError {
+          // An unavailable marker must not prevent a healthy daily save.
         }
       }
+      final firstDayClaim =
+          snapshot == null
+              ? null
+              : await _consumeFirstDay(
+                snapshot,
+                original,
+                replacement,
+                nativeInputDate,
+              );
       await _eraseInputEvidence();
       owner._dailyRevision++;
       await _replace(dailyFile, replacement);
-      if (snapshot != null &&
+      if (nativeInputDate != null &&
+          snapshot != null &&
           snapshot._generationBoundary != null &&
           snapshot.inspection.status == AiHistoryStatus.managed) {
         await _recordInputEvidence(
           snapshot,
           original,
           replacement,
-          nativeInputDate!,
+          nativeInputDate,
           previous,
+          firstDayClaim,
         );
       }
       return DailyWriteResult(
@@ -402,18 +417,21 @@ final class DailyAiDeletionService {
         }
         final bytes = await _readDailyBytes();
         if (bytes == null ||
-            (await _eligibleInput(
+            !ticket._matchesInput(await _eligibleInput(
                   store,
                   snapshot,
                   ticket.key,
                   dailyBytes: bytes,
-                ))?.id !=
-                ticket._inputId) {
+                ))) {
           return null;
         }
         if (request.stop != null) return null;
         owner._materialRequests[ticket] = request;
-        return List<int>.unmodifiable(bytes);
+        final dates = ticket._periodDates;
+        return List<int>.unmodifiable(dates == null
+            ? bytes
+            : _filterCsvBytes(bytes, (cells, _) =>
+                dates.contains(_normalizeDailyDate(cells.first))));
       });
 
   Future<DailyRecordVersion?> readDailyVersion() => _ordered((owner) async {
@@ -1032,12 +1050,78 @@ final class DailyAiDeletionService {
     }
   }
 
+  Future<void> armFirstDayInput() => _ordered((_) async {
+    final store = _writer.store;
+    if (!store.allowFirstDayArming || store._firstDayArmAttempted) return;
+    store._firstDayArmAttempted = true;
+    final snapshot = await store.readSnapshot(
+      marker: await _writer.markers.read(),
+    );
+    final boundary = snapshot._generationBoundary;
+    if (snapshot.inspection.status != AiHistoryStatus.managed ||
+        boundary == null ||
+        boundary.fresh ||
+        boundary.futureConflict ||
+        snapshot.inspection.generation != boundary.generation ||
+        !(await store._readFile(_firstDayInputFile)).missing ||
+        !(await store._readFile(dailyFile)).missing) {
+      return;
+    }
+    await _replace(
+      _firstDayInputFile,
+      utf8.encode(jsonEncode({..._firstDayIdentity(snapshot), 'armed': true})),
+    );
+  });
+
+  Future<String?> _consumeFirstDay(
+    AiHistorySnapshot snapshot,
+    List<int>? original,
+    List<int> replacement,
+    String? nativeDate,
+  ) async {
+    try {
+      final store = _writer.store;
+      final boundary = snapshot._generationBoundary;
+      final state = await _readFirstDayState(store, snapshot);
+      if (state?['armed'] != true || boundary == null) return null;
+      // Burn the opportunity before the daily replacement, including imports
+      // and failed replacements. A missing or invalid witness never re-arms.
+      final id = _operationId();
+      await _replace(
+        _firstDayInputFile,
+        utf8.encode(jsonEncode({..._firstDayIdentity(snapshot), 'claim': id})),
+      );
+      if (original != null ||
+          nativeDate == null ||
+          nativeDate != boundary.day ||
+          nativeDate != _civilDay(store.generationClock!()) ||
+          snapshot.inspection.generation != boundary.generation ||
+          snapshot.classifyKey(nativeDate, 'daily') !=
+              AiHistoryKeyStatus.missing ||
+          await _deletionHolds(
+            store,
+            normalizeAiHistoryKey(nativeDate, 'daily')!,
+          ) ||
+          !(await store._readFile(_inputEvidenceFile)).missing ||
+          !(await store._readFile(_pendingInputEvidenceFile)).missing) {
+        return null;
+      }
+      final rows = _dailyEvidenceRows(replacement);
+      return rows.length == 1 && rows[nativeDate]?.length == 1 ? id : null;
+    } on Exception {
+      return null;
+    } on StateError {
+      return null;
+    }
+  }
+
   Future<void> _recordInputEvidence(
     AiHistorySnapshot snapshot,
     List<int>? oldBytes,
     List<int> newBytes,
     String nativeDate,
     _InputEvidence? previous,
+    String? firstDayClaim,
   ) async {
     try {
       final boundary = snapshot._generationBoundary!;
@@ -1059,12 +1143,17 @@ final class DailyAiDeletionService {
             date,
         if (day != null &&
             !changedOtherDay &&
-            boundary.includes(day) &&
+            (boundary.includes(day) || firstDayClaim != null) &&
             day.compareTo(_civilDay(_writer.store.generationClock!())) <= 0 &&
             newRows[day]?.length == 1)
           day,
       };
       if (dates.isEmpty) return;
+      final claim =
+          firstDayClaim ??
+          (day != boundary.day && dates.contains(boundary.day)
+              ? previous?.firstDayClaim
+              : null);
       final pending = _file(_pendingInputEvidenceFile);
       final id = _operationId();
       await _replace(_pendingInputEvidenceFile, utf8.encode(id));
@@ -1078,6 +1167,7 @@ final class DailyAiDeletionService {
             'csvSha256': sha256.convert(newBytes).toString(),
             'id': id,
             'dates': dates.toList()..sort(),
+            if (claim != null) 'firstDayClaim': claim,
           }),
         ),
       );

@@ -61,8 +61,10 @@ Future<ManagedStartupResult> _openProductionArea() async {
 
   AiHistoryMarkerStore markers = const _UnavailableStartupMarkers();
   AiConsentService? consent;
+  var noPriorSettings = false;
   try {
     final settings = await SharedPreferences.getInstance();
+    noPriorSettings = settings.getKeys().isEmpty;
     markers = PreferencesAiHistoryMarkerStore(settings);
     consent = AiConsentService(PreferencesAiConsentStore(settings));
   } catch (_) {
@@ -74,9 +76,11 @@ Future<ManagedStartupResult> _openProductionArea() async {
     consent,
     DateTime.now,
     platformAccess: ManagedPlatformAccess.production,
+    allowFirstDayArming: noPriorSettings,
     generationPro: () => PurchaseService.I.isProEffective,
     localName: UserPrefs.getDisplayName,
-    generationClient: () => http.Client(),
+    // H3 release prerequisites are pending. Only isolated startup can supply
+    // a transport until generation is approved for normal use.
   );
 }
 
@@ -87,6 +91,7 @@ Future<ManagedStartupResult> _startManagedArea(
   DateTime Function() now, {
   required ManagedPlatformAccess platformAccess,
   bool verifiedFreshInstallation = false,
+  bool allowFirstDayArming = true,
   bool Function()? generationPro,
   Future<String?> Function()? localName,
   http.Client Function()? generationClient,
@@ -129,6 +134,11 @@ Future<ManagedStartupResult> _startManagedArea(
       verifiedFreshInstallation &&
       names.isEmpty &&
       before?.status == AiHistoryStatus.newUser;
+  final canArmFirstDay =
+      allowFirstDayArming &&
+      !verifiedFreshInstallation &&
+      names.isEmpty &&
+      before?.status == AiHistoryStatus.newUser;
   final existing =
       before?.status == AiHistoryStatus.legacy ||
       before?.status == AiHistoryStatus.managed ||
@@ -150,6 +160,7 @@ Future<ManagedStartupResult> _startManagedArea(
       area,
       generationClock: now,
       verifiedFreshInstallation: fresh,
+      allowFirstDayArming: canArmFirstDay,
       allowGeneratedWrites: false,
     ),
     markers,
@@ -165,9 +176,10 @@ Future<ManagedStartupResult> _startManagedArea(
     generateFromDaily:
         generationPro == null || generationClient == null
             ? null
-            : (key, bytes) => AiCommentService.generateFromManagedRows(
+            : (key, bytes, period) => AiCommentService.generateFromManagedRows(
               key,
               ManagedAppData.decodeDaily(bytes),
+              period: period,
               now: now(),
               localName: localName ?? () async => null,
               clientFactory: generationClient,
@@ -235,6 +247,9 @@ Future<ManagedStartupResult> _startManagedArea(
               inputEvidence != AiInputEvidenceStatus.unverified &&
               observed.ai != LinkedAiDeletionStatus.unknown) {
             readiness = ManagedStartupReadiness.ready;
+            if (canArmFirstDay && consent.snapshot.record == null) {
+              await data.daily.armFirstDayInput();
+            }
           }
         }
       }

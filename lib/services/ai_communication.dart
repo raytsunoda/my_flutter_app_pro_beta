@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
@@ -38,6 +39,10 @@ final class AiCommunicationInvalidResponse extends AiCommunicationFailure {
   const AiCommunicationInvalidResponse();
 }
 
+final class AiCommunicationRequestTooLarge extends AiCommunicationFailure {
+  const AiCommunicationRequestTooLarge();
+}
+
 final class AiCommunicationEmptyComment extends AiCommunicationFailure {
   const AiCommunicationEmptyComment();
 }
@@ -67,7 +72,18 @@ final class AiGenerationSendGuard {
 }
 
 abstract final class AiCommunication {
+  static const _schemaV2MaxBytes = 112 * 1024;
   static const _headers = {'Content-Type': 'application/json'};
+
+  static String _newRequestId() {
+    final random = Random.secure();
+    final bytes = List.generate(16, (_) => random.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    final hex = bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+        '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
+  }
 
   static Future<AiCommunicationResult> daily(
     String url,
@@ -75,6 +91,7 @@ abstract final class AiCommunication {
     required String Function(String) formatComment,
     AiLocalAddressSource? localAddress,
     http.Client Function()? clientFactory,
+    bool useSchemaV2 = false,
   }) async {
     return _send(
       url,
@@ -82,6 +99,7 @@ abstract final class AiCommunication {
       formatComment,
       localAddress,
       clientFactory,
+      useSchemaV2,
       const Duration(seconds: 30),
       0,
     );
@@ -93,6 +111,8 @@ abstract final class AiCommunication {
     required String Function(String) formatComment,
     AiLocalAddressSource? localAddress,
     http.Client Function()? clientFactory,
+    bool useSchemaV2 = false,
+    bool retryOnException = true,
   }) async {
     return _send(
       url,
@@ -100,8 +120,9 @@ abstract final class AiCommunication {
       formatComment,
       localAddress,
       clientFactory,
+      useSchemaV2,
       const Duration(seconds: 12),
-      2,
+      retryOnException ? 2 : 0,
     );
   }
 
@@ -111,6 +132,7 @@ abstract final class AiCommunication {
     String Function(String) formatComment,
     AiLocalAddressSource? localAddress,
     http.Client Function()? clientFactory,
+    bool useSchemaV2,
     Duration timeout,
     int retries,
   ) async {
@@ -119,6 +141,7 @@ abstract final class AiCommunication {
     if (guard == null && !request.isIsolated && request.stop == null) {
       return const AiCommunicationGenerationHeld();
     }
+    String? requestId;
     for (var attempt = 0; ; attempt++) {
       final before = request.stop;
       if (before != null) return AiCommunicationConsentBlocked(before);
@@ -127,6 +150,21 @@ abstract final class AiCommunication {
       }
       if (request.stop case final reason?)
         return AiCommunicationConsentBlocked(reason);
+      final encoded = utf8.encode(
+        jsonEncode({
+          if (useSchemaV2) ...{
+            'requestSchemaVersion': 2,
+            'requestId': requestId ??= _newRequestId(),
+          },
+          for (final key in const ['kind', 'languageCode', 'prompt'])
+            if (body[key] case final String value) key: value,
+          if (body['aiPolicyVersion'] case final int value)
+            'aiPolicyVersion': value,
+        }),
+      );
+      if (useSchemaV2 && encoded.length > _schemaV2MaxBytes) {
+        return const AiCommunicationRequestTooLarge();
+      }
       void Function()? close;
       void Function()? unsubscribe;
       try {
@@ -140,12 +178,6 @@ abstract final class AiCommunication {
             client.close();
           };
           unsubscribe = request.onInvalidated(close);
-          final encoded = jsonEncode({
-            for (final key in const ['kind', 'languageCode', 'prompt'])
-              if (body[key] case final String value) key: value,
-            if (body['aiPolicyVersion'] case final int value)
-              'aiPolicyVersion': value,
-          });
           final beforePost = request.stop;
           if (beforePost != null)
             return AiCommunicationConsentBlocked(beforePost);
@@ -153,11 +185,7 @@ abstract final class AiCommunication {
             return const AiCommunicationGenerationHeld();
           }
           final response = await client
-              .post(
-                Uri.parse(url),
-                headers: _headers,
-                body: utf8.encode(encoded),
-              )
+              .post(Uri.parse(url), headers: _headers, body: encoded)
               .timeout(timeout);
           final after = request.stop;
           if (after != null) return AiCommunicationConsentBlocked(after);

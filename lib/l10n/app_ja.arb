@@ -459,7 +459,7 @@
   "@reflectionSearchLoading": {
     "description": "Accessibility label for the spinner while reflection records load."
   },
-  "oneDayMemoSectionTitle": "🌱 今日のひとことメモ（AIと共有されます）",
+  "oneDayMemoSectionTitle": "🌱 今日のひとことメモ",
   "@oneDayMemoSectionTitle": {
     "description": "Memo heading on the one-day graph, including one seedling emoji."
   },
@@ -522,6 +522,8 @@
   "aiSavedComments": "保存済みのAIコメント",
   "aiSavedAvailable": "新しいAIコメントは生成されませんが、これまでに保存されたAIコメントは引き続きご覧いただけます。",
   "aiGenerateDaily": "今日のAIコメントを生成する",
+  "aiPeriodRecordedDays": "記録日数：{days}日",
+  "@aiPeriodRecordedDays": {"placeholders": {"days": {"type": "int"}}},
   "aiGenerateWeekly": "週次AIコメントを生成する",
   "aiGenerateMonthly": "先月のAIコメントを生成する",
   "aiPreviousTitle": "過去のAIコメントについて",

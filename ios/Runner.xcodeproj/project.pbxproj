@@ -17,10 +17,7 @@
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
 		AAFA5B547B24D298E999DEB9 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 63C764E9F52D157438BCC533 /* Pods_Runner.framework */; };
 		C1291CE72E7D8EB000055FF7 /* StoreKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C1291CE62E7D8EB000055FF7 /* StoreKit.framework */; };
-		C13D920D2F388EB8003A794D /* Profile.xcconfig in Resources */ = {isa = PBXBuildFile; fileRef = C13D920C2F388EB8003A794D /* Profile.xcconfig */; };
 		C19D0D452F35CCDD004AB18E /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = C19D0D432F35CCDD004AB18E /* InfoPlist.strings */; };
-		C1C667772E9B5DB3005BDFD3 /* TestingJP.storekit in Resources */ = {isa = PBXBuildFile; fileRef = C1C667762E9B5DB3005BDFD3 /* TestingJP.storekit */; };
-		C1C667792E9B7C07005BDFD3 /* TestingJP_local.storekit in Resources */ = {isa = PBXBuildFile; fileRef = C1C667782E9B7C07005BDFD3 /* TestingJP_local.storekit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -277,14 +274,11 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				C13D920D2F388EB8003A794D /* Profile.xcconfig in Resources */,
 				97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */,
 				C19D0D452F35CCDD004AB18E /* InfoPlist.strings in Resources */,
 				3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */,
 				97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */,
-				C1C667772E9B5DB3005BDFD3 /* TestingJP.storekit in Resources */,
 				97C146FC1CF9000F007C117D /* Main.storyboard in Resources */,
-				C1C667792E9B7C07005BDFD3 /* TestingJP_local.storekit in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -500,7 +494,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = 28;
+				CURRENT_PROJECT_VERSION = 32;
 				DEVELOPMENT_TEAM = 6587KAWUWA;
 				INFOPLIST_FILE = Runner/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "幸せ感ナビPro AI";
@@ -509,7 +503,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4.5;
+				MARKETING_VERSION = 1.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.raytsunoda.shiawasekannavipro.beta;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
@@ -685,7 +679,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = 28;
+				CURRENT_PROJECT_VERSION = 32;
 				DART_DEFINES = "";
 				DEVELOPMENT_TEAM = 6587KAWUWA;
 				INFOPLIST_FILE = Runner/Info.plist;
@@ -695,7 +689,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4.5;
+				MARKETING_VERSION = 1.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.raytsunoda.shiawasekannavipro.beta;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
@@ -711,7 +705,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = 28;
+				CURRENT_PROJECT_VERSION = 32;
 				DEVELOPMENT_TEAM = 6587KAWUWA;
 				INFOPLIST_FILE = Runner/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "幸せ感ナビPro AI";
@@ -720,7 +714,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4.5;
+				MARKETING_VERSION = 1.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.raytsunoda.shiawasekannavipro.beta;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";

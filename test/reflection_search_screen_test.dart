@@ -337,7 +337,7 @@ void main() {
       82,
     );
     expect(find.text('match 3 chosen'), findsOneWidget);
-    expect(find.text("🌱  Today's note (shared with AI)"), findsOneWidget);
+    expect(find.text('🌱 Today’s note'), findsOneWidget);
 
     await tester.tap(find.text('2023/02/09'));
     await tester.pumpAndSettle();
@@ -417,7 +417,7 @@ void main() {
     );
     final context = tester.element(graphFinder);
     expect(Theme.of(context).brightness, Brightness.dark);
-    expect(find.text('🌱 今日のひとことメモ（AIと共有されます）'), findsOneWidget);
+    expect(find.text('🌱 今日のひとことメモ'), findsOneWidget);
     expect(
       find.text(AppLocalizations.of(context)!.aiCommentMissing),
       findsOneWidget,

@@ -4,6 +4,7 @@ import '../widgets/ai_privacy_controls.dart';
 import '../services/purchase_service.dart';
 import '../gen_l10n/app_localizations.dart';
 import '../l10n/ai_result_message.dart';
+import '../l10n/ai_period_coverage.dart';
 import '../services/ai_history_generation_service.dart';
 import '../services/managed_app_data.dart';
 import 'package:flutter/material.dart';
@@ -282,7 +283,7 @@ class _AIPartnerScreenState extends State<_AIPartnerScreenContent> {
   }
 
   bool isMonthlyActionAllowed(DateTime now) {
-    // 月次：1日10:00以降を生成可とみなす（UIの注記用）
+    // 月次は月初の暦日を判定する（時刻は比較しない）。
     final gate = DateTime(now.year, now.month, 1, 10);
     return (now.year == gate.year && now.month == gate.month && now.day == 1);
   }
@@ -386,12 +387,18 @@ class _AIPartnerScreenState extends State<_AIPartnerScreenContent> {
       _weeklyPreview = preview == null ? null : {'date': visibleSunday, 'comment': preview};
       if (_showWeekly) {
         final weekly = view.savedComment(selectedSunday, 'weekly');
-        _weeklyMessage = '${s.weeklyTarget(selectedSunday)}\n${weekly ?? s.weeklyCommentMissing}';
+        final coverage = view.periodCoverage(selectedSunday, 'weekly');
+        _weeklyMessage = coverage == null
+            ? '${s.weeklyTarget(selectedSunday)}\n${weekly ?? s.weeklyCommentMissing}'
+            : '${formatAiPeriodCoverage(AppLocalizations.of(context), coverage)}\n$weekly';
         _hasFetchedWeekly = true;
       }
       if (_showMonthly) {
         final monthly = view.savedComment(month, 'monthly');
-        _monthlyMessage = '${s.monthlyTarget(month)}\n${monthly ?? s.monthlyCommentMissing}';
+        final coverage = view.periodCoverage(month, 'monthly');
+        _monthlyMessage = coverage == null
+            ? '${s.monthlyTarget(month)}\n${monthly ?? s.monthlyCommentMissing}'
+            : '${formatAiPeriodCoverage(AppLocalizations.of(context), coverage)}\n$monthly';
         _hasFetchedMonthly = true;
       }
     });
@@ -476,6 +483,24 @@ class _AIPartnerScreenState extends State<_AIPartnerScreenContent> {
     setState(() => _generating = true);
     try {
       if (!await _missing(_fmt(target), type) || !_isCurrent) return;
+      final offer = type == 'daily' ? null : await scope?.firstPeriodOffer(type);
+      if (!_isCurrent) return;
+      if (offer != null && offer.end == _fmt(target)) {
+        final t = AppLocalizations.of(context);
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            title: Text(type == 'weekly' ? t.aiGenerateWeekly : t.aiGenerateMonthly),
+            content: Text(formatAiPeriodCoverage(t, offer)),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(dialog), child: Text(t.cancel)),
+              TextButton(onPressed: () => Navigator.pop(dialog, true), child: Text(t.ok)),
+            ],
+          ),
+        );
+        if (confirmed != true || !_isCurrent || await scope?.firstPeriodOffer(type) != offer ||
+            !_isCurrent) return;
+      }
       final request = await requestAiUse(context);
       if (request == null || request.stop != null || !_isCurrent || !_canGenerate ||
           _fmt(_targetDate(type, _now)) != _fmt(target)) return;
@@ -771,7 +796,6 @@ class _AIPartnerScreenState extends State<_AIPartnerScreenContent> {
                   Padding(
                     padding: const EdgeInsets.only(top: 6, left: 4),
                     child: Text(
-                   //   '※ 週次：生成は毎週月曜10:00。今日は保存済みの内容のみ表示します。',
                       s.weeklyNote,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: AppThemeColors.secondary(context, Colors.black54),
@@ -817,7 +841,6 @@ class _AIPartnerScreenState extends State<_AIPartnerScreenContent> {
                   Padding(
                     padding: const EdgeInsets.only(top: 6, left: 4),
                     child: Text(
-                   //   '※ 月次：生成は毎月1日10:00。今日は保存済みの内容のみ表示します。',
                       s.monthlyNote,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: AppThemeColors.secondary(context, Colors.black54),
@@ -825,6 +848,15 @@ class _AIPartnerScreenState extends State<_AIPartnerScreenContent> {
                     ),
                   ),
 
+                Padding(
+                  padding: const EdgeInsets.only(top: 10, left: 4),
+                  child: Text(
+                    s.firstPeriodNote,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: AppThemeColors.secondary(context, Colors.black54),
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 14),
 
                 // 履歴（強調）

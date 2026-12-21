@@ -172,8 +172,6 @@ class NotificationService {
       } else {
         _managedPendingRoute = payload;
       }
-    } else if (!await consumeNotificationFallbackIfNeeded()) {
-      await consumeDateBasedAiCommentFallbackIfNeeded();
     }
   }
 
@@ -284,34 +282,12 @@ class NotificationService {
       return;
     }
 
-    print('[notif] onAction received');
-
-
+    // The managed navigator may not exist yet, including on a cold start.
     final prefs = await SharedPreferences.getInstance();
-    if (RootIsolateToken.instance == null) {
-      await prefs.setString(_queuedRouteKey, jsonEncode(_managedRoute(action.payload ?? const {})));
-      return;
-    }
-    await prefs.setString('last_notification_payload', action.payload.toString());
-    await prefs.setString('last_notification_route', action.payload?['route'] ?? '');
-    await prefs.setString('last_notification_tab', action.payload?['tab'] ?? '');
-    await prefs.setString('last_notification_tapped_at', DateTime.now().toIso8601String());
-
-
-    // Navigator 準備前（runApp 前）は一旦保留
-    if (_navKey?.currentState == null) {
-      print('[notif] nav not ready, pending action saved');
-      _pendingAction = action;
-      return;
-    }
-    final navigationAccepted = _goByPayload(
-      action.payload ?? const {},
-      sourceAction: action,
+    await prefs.setString(
+      _queuedRouteKey,
+      jsonEncode(_managedRoute(action.payload ?? const {})),
     );
-    if (!navigationAccepted) {
-      print('[notif] nav became unavailable, pending action saved');
-      _pendingAction = action;
-    }
   }
 
   @pragma('vm:entry-point')

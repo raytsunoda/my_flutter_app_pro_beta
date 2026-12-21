@@ -4,6 +4,7 @@ import '../services/ai_consent.dart';
 import '../widgets/ai_privacy_controls.dart';
 import '../gen_l10n/app_localizations.dart';
 import '../l10n/ai_result_message.dart';
+import '../l10n/ai_period_coverage.dart';
 import '../services/ai_history_generation_service.dart';
 import '../services/managed_app_data.dart';
 import 'package:flutter/material.dart';
@@ -141,25 +142,32 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
     if (!_isCurrent || reader.updating) return;
     final scope = widget.scope;
     final request = ++_managedReadRequest;
+    final now = scope?.now();
     final view = await reader.read();
     if (!_isCurrent || request != _managedReadRequest || !reader.isCurrent(view)) return;
     final daily = await AiCommentService.loadDailyHistoryStrict(history: view);
     if (!_isCurrent) return;
-    final monthly = await AiCommentService.loadMonthlyHistoryStrict(history: view);
+    final monthly = await AiCommentService.loadMonthlyHistoryStrict(history: view, now: now);
     if (!_isCurrent) return;
     List<Map<String, dynamic>> weekly;
     try {
       final dailyRows = await scope?.loadDaily();
       if (!_isCurrent) return;
       weekly = dailyRows == null
-          ? await AiCommentService.loadWeeklyHistoryStrict(history: view)
+          ? await AiCommentService.loadWeeklyHistoryStrict(history: view, now: now)
           : await AiCommentService.loadWeeklyHistoryWithEmptySundays(
-              history: view, dailyRows: dailyRows,
+              history: view, dailyRows: dailyRows, now: now,
             );
     } on Exception {
       if (!_isCurrent) return;
-      weekly = await AiCommentService.loadWeeklyHistoryStrict(history: view);
+      weekly = await AiCommentService.loadWeeklyHistoryStrict(history: view, now: now);
     }
+    final offers = view.available && scope != null
+        ? await Future.wait([
+            scope.firstPeriodOffer('weekly'),
+            scope.firstPeriodOffer('monthly'),
+          ])
+        : const <AiPeriodCoverage?>[null, null];
     if (!_isCurrent || request != _managedReadRequest ||
         !identical(reader, widget.aiHistoryReader) || !reader.isCurrent(view)) return;
     setState(() {
@@ -167,9 +175,69 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
       _daily = daily;
       _weekly = weekly;
       _monthly = monthly;
+      _firstWeeklyOffer = offers[0];
+      _firstMonthlyOffer = offers[1];
       _managedUnavailable = !view.available;
       _isLoading = false;
     });
+  }
+
+  Future<void> _generateFirstPeriod(
+    ManagedAppData scope,
+    String type,
+    AiPeriodCoverage offer,
+  ) async {
+    if (!_isCurrent || _confirmingGeneration || !_backfillConnected) return;
+    setState(() => _confirmingGeneration = true);
+    try {
+      final request = await requestAiUse(context);
+      if (request == null || !_isCurrent || request.stop != null ||
+          await scope.firstPeriodOffer(type) != offer || !_isCurrent) return;
+      final day = DateTime.parse(offer.end.replaceAll('/', '-'));
+      final result = await request.run(() => scope.withGeneration(
+        (service) => type == 'weekly'
+            ? service.ensureWeekly(day) : service.ensureMonthly(day),
+        canStart: () => _isCurrent && _backfillConnected,
+      ));
+      if (!_isCurrent || request.stop != null) return;
+      final message = aiResultMessage(AppLocalizations.of(context), result);
+      if (message != null) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+      }
+      await _reloadAllFromLog();
+    } catch (_) {
+      if (_isCurrent) {
+        final t = AppLocalizations.of(context);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(t.aiResultUnavailable)),
+        );
+      }
+    } finally {
+      if (_isCurrent) setState(() => _confirmingGeneration = false);
+    }
+  }
+
+  AiPeriodCoverage? _firstWeeklyOffer;
+  AiPeriodCoverage? _firstMonthlyOffer;
+
+  Widget _firstPeriodAction(String type, ManagedAppData scope) {
+          final offer = type == 'weekly' ? _firstWeeklyOffer : _firstMonthlyOffer;
+          if (_managedView?.available != true || offer == null) {
+            return const SizedBox.shrink();
+          }
+          final t = AppLocalizations.of(context);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(formatAiPeriodCoverage(t, offer)),
+              if (_backfillConnected)
+                OutlinedButton(
+                  onPressed: _confirmingGeneration ? null
+                      : () => _generateFirstPeriod(scope, type, offer),
+                  child: Text(type == 'weekly' ? t.aiGenerateWeekly : t.aiGenerateMonthly),
+                ),
+            ],
+          );
   }
 
   Future<void> _reloadAllFromLog() async {
@@ -504,6 +572,7 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
     final target = normalizeAiHistoryKey(subtitle, type);
     final view = _managedView;
     final t = AppLocalizations.of(context);
+    final coverage = view?.periodCoverage(subtitle, type);
     final canDelete = widget.scope != null && view != null && target != null &&
         view.classifyKey(target.date, target.type) == AiHistoryKeyStatus.saved &&
         view.rows.where((row) =>
@@ -557,6 +626,7 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
               fontWeight: FontWeight.bold,
             ),
           ),
+          if (coverage != null) Text(formatAiPeriodCoverage(t, coverage)),
           const SizedBox(height: 10),
           Container(
             padding: const EdgeInsets.all(10),
@@ -593,12 +663,14 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
     );
   }
 
-  Widget _tabHeaderButtons() => Padding(
+  Widget _tabHeaderButtons([String? type]) => Padding(
     padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const AiPrivacyStatus(savedNotice: true),
+        if (type != null && widget.scope != null)
+          _firstPeriodAction(type, widget.scope!),
         Wrap(
           spacing: 8,
           runSpacing: 4,
@@ -646,7 +718,7 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
 
   Widget _weeklyTab() => Column(
     children: [
-      _tabHeaderButtons(),
+      _tabHeaderButtons('weekly'),
       Expanded(
         child: _weekly.isEmpty
         //    ? const Center(child: Text('この週のコメントは保存されていません'))
@@ -672,7 +744,7 @@ class _AiCommentHistoryScreenState extends State<_AiCommentHistoryScreenContent>
 
   Widget _monthlyTab() => Column(
     children: [
-      _tabHeaderButtons(),
+      _tabHeaderButtons('monthly'),
       Expanded(
         child: _monthly.isEmpty
           //  ? const Center(child: Text('この月のコメントは保存されていません'))

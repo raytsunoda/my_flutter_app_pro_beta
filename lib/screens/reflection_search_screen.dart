@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../gen_l10n/app_localizations.dart';
+import '../l10n/ai_period_coverage.dart';
 import '../models/reflection_record.dart';
 import '../services/reflection_repository.dart';
 import '../services/ai_history_store.dart';
@@ -635,6 +636,8 @@ class _ReflectionSearchScreenState extends State<_ReflectionSearchContent> {
               _dateLabel(record.date),
               style: Theme.of(context).textTheme.bodySmall,
             ),
+            if (record.aiPeriodCoverage case final coverage?)
+              Text(formatAiPeriodCoverage(_l10n, coverage)),
             const SizedBox(height: 12),
             if (_aiReader != null && _isAi(record))
               // The platform selection menu would bypass the verified copy action.

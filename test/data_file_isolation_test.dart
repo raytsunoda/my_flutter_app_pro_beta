@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:my_flutter_app_pro/gen_l10n/app_localizations.dart';
@@ -767,7 +769,8 @@ void main() {
       final favorite = File(
         '${dir.path}/favorite_words.csv',
       )..writeAsStringSync(
-        'createdAt,date,text\n2024-01-01T00:00:00,2024/01/01,synthetic favorite\n',
+        'createdAt,date,text\n'
+        '2024-01-01T00:00:00,2024/01/01,"synthetic, ""favorite"""\n',
       );
       final decoy = File('${outside.path}/backup.csv')
         ..writeAsStringSync('outside');
@@ -793,11 +796,27 @@ void main() {
         tester,
         find.text(l10n.favoriteWordsChangesUnavailable),
       );
-      expect(find.textContaining('synthetic favorite'), findsOneWidget);
+      const original = 'synthetic, "favorite"';
+      final displayed = find.text('"$original"');
+      expect(displayed, findsOneWidget);
       expect(
         tester.widget<Dismissible>(find.byType(Dismissible)).direction,
         DismissDirection.none,
       );
+      final clipboard = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          clipboard.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await tester.longPress(displayed);
+      await tester.pump();
+      expect(clipboard, [original]);
       await tester.runAsync(() async {
         await expectLater(
           CsvLoader.appendFavoriteWord(
@@ -816,6 +835,52 @@ void main() {
     });
   }
 
+  testWidgets('the AI partner star saves the exact manually entered words', (
+    tester,
+  ) async {
+    final dir = reflectionTestDirectory();
+    await tester.runAsync(() async {
+      final data = await ManagedAppData.forTesting(
+        enforceGenerationPolicy: false,
+        directory: dir,
+        markers: _Markers(),
+        now: () => DateTime(2026, 12, 5),
+        isPro: () => true,
+        pickCsv: () async => null,
+        shareCsv: (_) async {},
+        generate: (_) async => throw StateError('unexpected AI generation'),
+      );
+      expect(await data.start(), isTrue);
+      await tester.pumpWidget(
+        ManagedAppScope(
+          data: data,
+          child: const MaterialApp(
+            locale: Locale('ja'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: AIPartnerScreen(),
+          ),
+        ),
+      );
+    });
+    final star = find.byIcon(Icons.star_border);
+    await tester.ensureVisible(star);
+    await tester.tap(star);
+    await tester.pumpAndSettle();
+    const original = '小さな喜び, "静かな時間"';
+    await tester.enterText(find.byType(TextField), original);
+    final dialog = find.byType(AlertDialog);
+    final strings = AppLocalizations.of(tester.element(dialog));
+    await tester.runAsync(
+      () => tester.tap(find.widgetWithText(ElevatedButton, strings.save)),
+    );
+    await pumpUntilVisible(tester, find.text('⭐ お気に入りに追加しました'));
+    await tester.runAsync(() async {
+      final items = await CsvLoader.loadFavoriteWords(directory: dir);
+      expect(items.single['text'], original);
+    });
+  });
+
   test(
     'a healthy favorites file supports ordinary save, read and deletion',
     () async {
@@ -829,7 +894,7 @@ void main() {
       final before = file.readAsBytesSync();
       final time = file.lastModifiedSync();
       final items = await CsvLoader.loadFavoriteWords(directory: dir);
-      expect(items.single['text'], contains('synthetic, favorite'));
+      expect(items.single['text'], 'synthetic, favorite');
       expect(file.readAsBytesSync(), before);
       expect(file.lastModifiedSync(), time);
       expect(dir.listSync().length, 1);
@@ -841,6 +906,146 @@ void main() {
       expect(File('${file.path}.bak').readAsBytesSync(), before);
     },
   );
+
+  test('favorites decode CSV quoting without changing source or backup', () async {
+    final dir = reflectionTestDirectory();
+    final file = File('${dir.path}/favorite_words.csv')
+      ..writeAsStringSync(
+        'createdAt,date,text\r\n'
+        '2026-12-05T18:30:00.000,2026/12/05,"小さな喜び, 「静かな時間」。"\r\n'
+        '2026-12-06T18:30:00.000,2026/12/06,"""A quote"""\r\n'
+        '2026-12-07T18:30:00.000,2026/12/07,"行1, ""本文""\n行2"\r\n'
+        '2026-12-08T18:30:00.000,2026/12/08,Quiet day\r\n'
+        '2026-12-09T18:30:00.000,2026/12/09,穏やかな日\r\n',
+      );
+    final backup = File('${file.path}.bak')
+      ..writeAsStringSync(file.readAsStringSync());
+    final hashes = [
+      file,
+      backup,
+    ].map((f) => sha256.convert(f.readAsBytesSync())).toList();
+    final items = await CsvLoader.loadFavoriteWords(directory: dir);
+    const expected = [
+      '穏やかな日',
+      'Quiet day',
+      '行1, "本文"\n行2',
+      '"A quote"',
+      '小さな喜び, 「静かな時間」。',
+    ];
+    expect(items.map((row) => row['text']), expected);
+    expect(
+      ReflectionRepository.parseFavorites(file.readAsStringSync())
+          .map((record) => record.text),
+      expected.reversed,
+    );
+    expect([file, backup].map((f) => sha256.convert(f.readAsBytesSync())), hashes);
+  });
+
+  test('favorites preserve legacy raw fields and delete only the selected ID', () async {
+    final dir = reflectionTestDirectory();
+    final file = File('${dir.path}/favorite_words.csv')
+      ..writeAsStringSync(
+        'createdAt,date,text\n'
+        '2026-12-05T18:30:00.000,2026/12/05,legacy, comma\n'
+        '2026-12-06T18:30:00.000,2026/12/06,"unclosed legacy text\n',
+      );
+    final original = file.readAsStringSync();
+    final items = await CsvLoader.loadFavoriteWords(directory: dir);
+    expect(items.map((row) => row['text']), [
+      '"unclosed legacy text',
+      'legacy, comma',
+    ]);
+    await CsvLoader.deleteFavoriteWord(
+      directory: dir,
+      createdAt: items.last['createdAt']!,
+    );
+    expect(
+      (await CsvLoader.loadFavoriteWords(directory: dir)).single,
+      items.first,
+    );
+    expect(File('${file.path}.bak').readAsStringSync(), original);
+  });
+
+  test('favorites reject multiline text that could swallow a legacy row', () async {
+    final dir = reflectionTestDirectory();
+    final file = File('${dir.path}/favorite_words.csv')
+      ..writeAsStringSync(
+        'createdAt,date,text\n'
+        '2026-12-05T18:30:00.000,2026/12/05,"unclosed legacy text\n'
+        '2026-12-06T18:30:00.000,2026/12/06,another legacy row"\n',
+      );
+    final before = file.readAsBytesSync();
+    await expectLater(
+      CsvLoader.loadFavoriteWords(directory: dir),
+      throwsFormatException,
+    );
+    expect(file.readAsBytesSync(), before);
+  });
+
+  test('favorites delete one logical record and preserve all other bytes', () async {
+    final dir = reflectionTestDirectory();
+    const prefix = '\uFEFFcreatedAt,date,text\r\n'
+        '2026-12-04T00:00:00,2026/12/04,"前, ""引用""\r\n\r\n後"\r\n';
+    const target =
+        '2026-12-05T00:00:00,2026/12/05,"削除\n\n本文, ""引用"""\n';
+    const suffix = '\r\n2026-12-06T00:00:00,2026/12/06,legacy, comma';
+    final file = File('${dir.path}/favorite_words.csv')
+      ..writeAsStringSync(prefix + target + suffix);
+    final backup = File('${file.path}.bak')..writeAsStringSync('older backup');
+    await CsvLoader.deleteFavoriteWord(
+      directory: dir,
+      createdAt: '2026-12-05T00:00:00',
+    );
+    expect(file.readAsBytesSync(), utf8.encode(prefix + suffix));
+    expect(backup.readAsStringSync(), 'older backup');
+    expect(dir.listSync().length, 2);
+    expect(
+      (await CsvLoader.loadFavoriteWords(directory: dir)).last['text'],
+      '前, "引用"\r\n\r\n後',
+    );
+  });
+
+  test('favorites repair only the header and preserve multiline bytes', () async {
+    final dir = reflectionTestDirectory();
+    const raw = '2026-12-05T00:00:00,2026/12/05,"前\r\n\r\n後, ""引用"""';
+    final file = File('${dir.path}/favorite_words.csv')..writeAsStringSync(raw);
+    await CsvLoader.repairFavoriteWordsCsvIfNeeded(directory: dir);
+    expect(file.readAsBytesSync(), utf8.encode('createdAt,date,text\n$raw'));
+    expect(File('${file.path}.bak').readAsBytesSync(), utf8.encode(raw));
+    expect(
+      (await CsvLoader.loadFavoriteWords(directory: dir)).single['text'],
+      '前\r\n\r\n後, "引用"',
+    );
+  });
+
+  test('favorites refuse ambiguous boundaries and duplicate deletion IDs', () async {
+    final dir = reflectionTestDirectory();
+    const id = '2026-12-05T00:00:00';
+    final file = File('${dir.path}/favorite_words.csv');
+    final backup = File('${file.path}.bak')..writeAsStringSync('older backup');
+    for (final raw in [
+      '$id,2026/12/05,"前\n$id,2026/12/05,後"\n',
+      '$id,2026/12/05,one\n$id,2026/12/05,two\n',
+      '$id,2026/12/05,one\nmalformed\n',
+    ]) {
+      file.writeAsStringSync(raw);
+      await expectLater(
+        CsvLoader.deleteFavoriteWord(directory: dir, createdAt: id),
+        throwsFormatException,
+      );
+      expect(file.readAsStringSync(), raw);
+      expect(backup.readAsStringSync(), 'older backup');
+    }
+    const ambiguous = '$id,2026/12/05,"前\n$id,2026/12/05,後"\n';
+    file.writeAsStringSync(ambiguous);
+    await expectLater(
+      CsvLoader.repairFavoriteWordsCsvIfNeeded(directory: dir),
+      throwsFormatException,
+    );
+    expect(file.readAsStringSync(), ambiguous);
+    expect(backup.readAsStringSync(), 'older backup');
+    expect(dir.listSync().length, 2);
+  });
 
   test(
     'favorites missing and invalid sources are read without mutation',

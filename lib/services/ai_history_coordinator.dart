@@ -10,6 +10,8 @@ final class AiHistoryGenerationTicket {
     this.generation,
     this._inputId,
     this._policyRevision,
+    this.period,
+    this._periodDates,
   );
 
   final String _area;
@@ -18,6 +20,13 @@ final class AiHistoryGenerationTicket {
   final int generation;
   final String? _inputId;
   final int _policyRevision;
+  final AiPeriodCoverage? period;
+  final Set<String>? _periodDates;
+
+  bool _matchesInput(_InputEvidence? proof) =>
+      _inputId == proof?.id &&
+      period == proof?.period &&
+      (period == null || setEquals(_periodDates, proof?.dates));
 }
 
 /// A one-use observation of a single saved row. No lock is held by the caller.
@@ -286,7 +295,7 @@ final class _HistoryCoordinator {
         if (validating) {
           return ticket!.managementId == snapshot.inspection.managementId &&
               ticket._area == area &&
-              ticket._inputId == proof?.id &&
+              ticket._matchesInput(proof) &&
               (!enforce || ticket._policyRevision == _generationRevision);
         }
         return AiHistoryGenerationTicket._(
@@ -296,6 +305,8 @@ final class _HistoryCoordinator {
           snapshot.inspection.generation!,
           proof?.id,
           _generationRevision,
+          proof?.period,
+          proof?.period == null ? null : Set.unmodifiable(proof!.dates),
         );
       case _HistoryOperation.prepareReplacement:
         if (_needsRecovery || !ownerWriter.store.allowGeneratedWrites)

@@ -136,7 +136,6 @@ class _ManualInputViewState extends State<ManualInputView> {
         appreciation2Controller.text = draft['appreciation2'] ?? '';
         appreciation3Controller.text = draft['appreciation3'] ?? '';
         memoController.text = draft['memo'] ?? '';
-        memoCharCount = memoController.text.length;
       });
     } catch (_) {
       debugPrint('[draft] load_failed');
@@ -173,7 +172,6 @@ class _ManualInputViewState extends State<ManualInputView> {
       appreciation2Controller.clear();
       appreciation3Controller.clear();
       memoController.clear();
-      memoCharCount = 0;
 
       isConfirmed = false;
     });
@@ -555,7 +553,6 @@ class _ManualInputViewState extends State<ManualInputView> {
 
   // ❶ State追加
   final memoController = TextEditingController();
-  int memoCharCount = 0;
 
   @override
   void dispose() {
@@ -777,10 +774,7 @@ class _ManualInputViewState extends State<ManualInputView> {
               controller: memoController,
               maxLength: memoMaxLength,
               maxLines: 3,
-              onChanged: (text) {
-                setState(() => memoCharCount = text.length);
-                _saveDraft();
-              },
+              onChanged: (_) => _saveDraft(),
               // decoration: const InputDecoration(
               //   hintText: '例：昨日より少し元気が出た気がします🌱',
               //   border: OutlineInputBorder(),
@@ -789,18 +783,6 @@ class _ManualInputViewState extends State<ManualInputView> {
                 border: const OutlineInputBorder(),
               ),
             ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: Text(
-                //  '$memoCharCount / 200文字',
-                Localizations.localeOf(context).languageCode == 'ja'
-                    ? '$memoCharCount / $memoMaxLength文字'
-                    : '$memoCharCount/$memoMaxLength',
-
-                style: TextStyle(fontSize: 12),
-              ),
-            ),
-
             const SizedBox(height: 16),
             const AiPrivacyStatus(),
             const SizedBox(height: 8),

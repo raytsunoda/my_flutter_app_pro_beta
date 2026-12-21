@@ -88,6 +88,16 @@ final class ManagedAiHistoryView {
     }
     return first;
   }
+
+  AiPeriodCoverage? periodCoverage(String date, String type) {
+    if (classifyKey(date, type) != AiHistoryKeyStatus.saved) return null;
+    final key = normalizeAiHistoryKey(date, type);
+    final coverage = _snapshot?._periods[key];
+    if (coverage == null || rows.where((row) => _rowKey(row) == key).length != 1) {
+      return null;
+    }
+    return coverage;
+  }
 }
 
 /// The reader never registers an owner, recovers, initializes or reads a backup.

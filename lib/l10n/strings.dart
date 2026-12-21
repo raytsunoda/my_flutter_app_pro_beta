@@ -50,9 +50,10 @@ class S {
 
   String get menuTitle => isJa ? '操作メニュー' : E.menuTitle;
   String get weeklyButton => isJa ? '週次のふりかえり' : E.weeklyButton;
-  String get weeklyNote => isJa ? '※ 週次：生成は毎週月曜10:00。今日は保存済みの内容のみ表示します。' : E.weeklyNote;
+  String get weeklyNote => isJa ? '※ 週次：毎週月曜日に、前週のふりかえりを生成できます。' : E.weeklyNote;
   String get monthlyButton => isJa ? '月次のふりかえり' : E.monthlyButton;
-  String get monthlyNote => isJa ? '※ 月次：生成は毎月1日10:00。今日は保存済みの内容のみ表示します。' : E.monthlyNote;
+  String get monthlyNote => isJa ? '※ 月次：毎月1日に、前月のふりかえりを生成できます。' : E.monthlyNote;
+  String get firstPeriodNote => isJa ? '初回のふりかえりは、条件を満たしていれば、後日でも履歴画面から生成できます。' : E.firstPeriodNote;
   String get historyButton => isJa ? '🗂 コメント履歴を見る' : E.historyButton;
 
   // Daily status / debug

@@ -347,10 +347,10 @@ static const _csvName = 'HappinessLevelDB1_v2.csv';
 
 
 // 置換: loadWeeklyHistoryWithEmptySundays()
-  static Future<List<Map<String, String>>> loadWeeklyHistoryWithEmptySundays({ManagedAiHistoryView? history, List<List<String>>? dailyRows}) async {
+  static Future<List<Map<String, String>>> loadWeeklyHistoryWithEmptySundays({ManagedAiHistoryView? history, List<List<String>>? dailyRows, DateTime? now}) async {
     if (history != null && !history.available) return [];
     // 1) 保存済み weekly を辞書化（date -> comment）
-    final saved = await AiCommentService.loadWeeklyHistoryStrict(history: history);
+    final saved = await AiCommentService.loadWeeklyHistoryStrict(history: history, now: now);
     final byDate = <String, String>{};
     for (final r in saved) {
       final d = (r['date'] ?? '').toString().trim();
@@ -410,7 +410,7 @@ static const _csvName = 'HappinessLevelDB1_v2.csv';
     }
 
     // 表示カットオフ（日曜基準）
-    final cutoffSun = _latestVisibleSunday(DateTime.now());
+    final cutoffSun = _latestVisibleSunday(now ?? DateTime.now());
 
     // データとして存在する範囲の最終日曜 = CSV と ログのうち「遅い方」
     final lastDataSun = (lastSunLog == null || lastSunCsv.isAfter(lastSunLog))
@@ -779,6 +779,7 @@ static const _csvName = 'HappinessLevelDB1_v2.csv';
     required DateTime now,
     required Future<String?> Function() localName,
     required http.Client Function() clientFactory,
+    AiPeriodCoverage? period,
   }) async {
     final request = AiConsentRequest.current;
     final guard = AiGenerationSendGuard.current;
@@ -815,13 +816,15 @@ static const _csvName = 'HappinessLevelDB1_v2.csv';
       );
     } else {
       final weekly = key.type == 'weekly';
-      if (!(weekly
+      if (period == null && !(weekly
           ? _canCreateWeeklyFor(date, now)
           : key.type == 'monthly' && _canCreateMonthlyFor(date, now))) {
         return const AiHistoryDraftNotEligible();
       }
       final start =
-          weekly
+          period != null
+              ? DateFormat('yyyy/MM/dd').parseStrict(period.start)
+              : weekly
               ? DateTime(date.year, date.month, date.day - 6)
               : DateTime(date.year, date.month);
       final startDay = _fmt(start);
@@ -832,7 +835,7 @@ static const _csvName = 'HappinessLevelDB1_v2.csv';
                 day.compareTo(startDay) >= 0 &&
                 day.compareTo(key.date) <= 0;
           }).toList();
-      if (!rows.any(
+      if (period == null && !rows.any(
         (row) =>
             row[17].trim().isNotEmpty ||
             [
@@ -844,11 +847,15 @@ static const _csvName = 'HappinessLevelDB1_v2.csv';
       )) {
         return const AiHistoryDraftNotEligible();
       }
+      if (period != null && (period.end != key.date || rows.length != period.days)) {
+        return const AiHistoryDraftNotEligible();
+      }
       result = await _requestPeriodResult(
         startDate: start,
         endDate: date,
         type: key.type,
         managedRows: rows,
+        coverage: period,
         localName: localName,
         clientFactory: clientFactory,
       );
@@ -1044,6 +1051,7 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
       },
       formatComment: (text) => text,
       clientFactory: clientFactory,
+      useSchemaV2: managedMaterials != null,
       localAddress: () async => (
         name: await (localName ?? UserPrefs.getDisplayName)(),
         languageCode: effectiveLang,
@@ -1064,6 +1072,7 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
     required DateTime endDate,
     required String type,
     List<List<String>>? managedRows,
+    AiPeriodCoverage? coverage,
     Future<String?> Function()? localName,
     http.Client Function()? clientFactory,
   }) async {
@@ -1285,7 +1294,14 @@ $memosForPrompt
 ''';
 
 //final prompt = (languageCode == 'en') ? promptEn : promptJa;
-final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
+final periodPrompt = (effectiveLang == 'en') ? promptEn : promptJa;
+final prompt = coverage == null ? periodPrompt : (effectiveLang == 'en'
+    ? 'Period: ${coverage.start}–${coverage.end}. Recorded days: ${coverage.days}. '
+        'Use only the supplied records. Do not infer or fill in unrecorded days. '
+        'Do not infer trends for the entire period from sparse records.\n\n'
+    : '対象期間：${coverage.start}〜${coverage.end}。記録日数：${coverage.days}日。'
+        '提供された記録だけを使用し、未記録日を推測・補完しないでください。'
+        '少数の記録から期間全体の傾向を断定しないでください。\n\n') + periodPrompt;
 
 
 
@@ -1298,6 +1314,8 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
       formatComment: (text) =>
           _ensureGratitudeMention(text, gratitudeCues, lang: effectiveLang),
       clientFactory: clientFactory,
+      useSchemaV2: managedRows != null,
+      retryOnException: managedRows == null,
       localAddress: () async => (
         name: await (localName ?? UserPrefs.getDisplayName)(),
         languageCode: effectiveLang,
@@ -1395,9 +1413,9 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
 
 
 // 置換: loadWeeklyHistoryStrict()
-  static Future<List<Map<String, dynamic>>> loadWeeklyHistoryStrict({ManagedAiHistoryView? history}) async {
+  static Future<List<Map<String, dynamic>>> loadWeeklyHistoryStrict({ManagedAiHistoryView? history, DateTime? now}) async {
     final raw = await _loadHistoryRaw(history);
-    final cutoff = _latestVisibleSunday(DateTime.now());
+    final cutoff = _latestVisibleSunday(now ?? DateTime.now());
 
     // weekly のみ
     List<Map<String, dynamic>> weekly = raw
@@ -1451,9 +1469,9 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
 
   // REPLACE 全体: loadMonthlyHistoryStrict()
   // REPLACE 全体: loadMonthlyHistoryStrict()
-  static Future<List<Map<String, dynamic>>> loadMonthlyHistoryStrict({ManagedAiHistoryView? history}) async {
+  static Future<List<Map<String, dynamic>>> loadMonthlyHistoryStrict({ManagedAiHistoryView? history, DateTime? now}) async {
     final raw = await _loadHistoryRaw(history);
-    final now = DateTime.now();
+    final todayInstant = now ?? DateTime.now();
 
     // 月次のみ
     List<Map<String, dynamic>> monthly =
@@ -1465,9 +1483,9 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
     // === 表示ガード ===
     // ・未来のEOMは非表示
     // ・当月EOMは「翌月1日 00:00」までは非表示（= 0:00 で解禁）
-    final today = DateTime(now.year, now.month, now.day);
+    final today = DateTime(todayInstant.year, todayInstant.month, todayInstant.day);
     final currentEom = _eom(today);
-    final cutoff = _monthlyVisibleCutoff(now); // 翌月1日 00:00
+    final cutoff = _monthlyVisibleCutoff(todayInstant); // 翌月1日 00:00
 
 
     final filtered = <Map<String, dynamic>>[];
@@ -1482,7 +1500,7 @@ final prompt = (effectiveLang == 'en') ? promptEn : promptJa;
       if (dt.isAfter(currentEom)) continue;
 
       // 当月EOMは「翌月1日 00:00」までは見せない
-      if (_sameDay(dt, currentEom) && now.isBefore(cutoff)) continue;
+      if (_sameDay(dt, currentEom) && todayInstant.isBefore(cutoff)) continue;
 
       filtered.add(m);
     }

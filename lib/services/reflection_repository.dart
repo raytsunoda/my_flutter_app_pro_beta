@@ -294,7 +294,7 @@ class ReflectionRepository {
   }
 
   static List<ReflectionRecord> managedAiRecords(ManagedAiHistoryView view) =>
-      _aiRecords(view.rows);
+      _aiRecords(view.rows, history: view);
 
   static List<ReflectionRecord> parseAi(String content) {
     final rows = _parseCsv(content);
@@ -321,7 +321,10 @@ class ReflectionRepository {
     ]);
   }
 
-  static List<ReflectionRecord> _aiRecords(List<Map<String, String>> rows) {
+  static List<ReflectionRecord> _aiRecords(
+    List<Map<String, String>> rows, {
+    ManagedAiHistoryView? history,
+  }) {
     final records = <ReflectionRecord>[];
     for (var i = 0; i < rows.length; i++) {
       final row = rows[i];
@@ -351,6 +354,7 @@ class ReflectionRepository {
           date: date,
           source: source,
           text: text,
+          aiPeriodCoverage: history?.periodCoverage(row['date'] ?? '', type),
           happinessScore:
               source == ReflectionSource.aiDaily
                   ? double.tryParse((row['score'] ?? '').trim())

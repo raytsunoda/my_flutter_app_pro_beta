@@ -962,13 +962,8 @@ void main() {
       await pumpUntilVisible(tester, find.byType(MyApp));
       await tester.runAsync(() async {
         await f.data.start();
-        final deadline = Stopwatch()..start();
-        while (f.calls.isEmpty &&
-            deadline.elapsed < const Duration(seconds: 4)) {
-          await tester.pump();
-          await Future<void>.delayed(const Duration(milliseconds: 5));
-        }
-        expect(f.calls.first, (date: '2024/03/31', type: 'monthly'));
+        await tester.pump();
+        expect(f.calls, isEmpty);
         navigator.currentState!.pushNamed('/history');
       });
       await tester.pumpAndSettle();
@@ -990,6 +985,7 @@ void main() {
       );
       expect(notificationScreen.initialTab, 2);
       expect(notificationScreen.aiHistoryReader, same(f.data.reader));
+      expect(f.calls, isEmpty);
     },
   );
 

@@ -23,6 +23,8 @@ void main() {
         (const AiCommunicationHttpError(504), l10n.aiResultTimeout),
         (const AiCommunicationNetworkError(), l10n.aiResultNetworkError),
         (const AiCommunicationHttpError(429), l10n.aiResultUnavailable),
+        (const AiCommunicationHttpError(500), l10n.aiResultUnavailable),
+        (const AiCommunicationHttpError(503), l10n.aiResultUnavailable),
         (const AiCommunicationInvalidResponse(), l10n.aiResultUnavailable),
         (const AiCommunicationEmptyComment(), l10n.aiResultUnavailable),
       ]) {

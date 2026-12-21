@@ -117,8 +117,10 @@ class AiHistorySnapshot {
     Set<AiHistoryKey> deletedKeys = const {},
     Set<AiHistoryKey> backupKeys = const {},
     _GenerationBoundary? generationBoundary,
+    Map<AiHistoryKey, AiPeriodCoverage> periods = const {},
   }) : rows = List.unmodifiable(rows),
        _generationBoundary = generationBoundary,
+       _periods = periods,
        _deletedKeys = deletedKeys,
        _backupKeys = backupKeys,
        _activeKeys = rows.map(_rowKey).toSet();
@@ -128,6 +130,7 @@ class AiHistorySnapshot {
   /// Eligible rows in original order, including duplicate rows and extra columns.
   final List<Map<String, String>> rows;
   final _GenerationBoundary? _generationBoundary;
+  final Map<AiHistoryKey, AiPeriodCoverage> _periods;
   bool get hasGenerationBoundary => _generationBoundary != null;
   bool get generationBoundaryBlocked => _generationBoundary?.futureConflict ?? false;
 
@@ -188,11 +191,14 @@ class AiHistoryStore {
     this.directory, {
     this.generationClock,
     this.verifiedFreshInstallation = false,
+    this.allowFirstDayArming = false,
     this.allowGeneratedWrites = true,
   }) : boundary = DataFileBoundary(directory);
 
   final DateTime Function()? generationClock;
   final bool verifiedFreshInstallation;
+  final bool allowFirstDayArming;
+  bool _firstDayArmAttempted = false;
   final bool allowGeneratedWrites;
 
   final DataFileBoundary boundary;
@@ -231,6 +237,7 @@ class AiHistoryStore {
       Set<AiHistoryKey> deletedKeys = const {},
       Set<AiHistoryKey> backupKeys = const {},
       _GenerationBoundary? generationBoundary,
+      Map<AiHistoryKey, AiPeriodCoverage> periods = const {},
     }) => AiHistorySnapshot._(
       AiHistoryInspection._(
         status: status,
@@ -244,6 +251,7 @@ class AiHistoryStore {
       deletedKeys: deletedKeys,
       backupKeys: backupKeys,
       generationBoundary: generationBoundary,
+      periods: periods,
     );
 
     // Display can read a fully confirmed new side even if cleanup is pending.
@@ -337,6 +345,7 @@ class AiHistoryStore {
       deletedKeys: managed.deletedKeys,
       backupKeys: managed.legacyAmbiguousKeys,
       generationBoundary: managed.boundary,
+      periods: managed.periods,
     );
   }
 
@@ -482,6 +491,7 @@ class _ManagedState {
       csvByteLength = _requireInt(json['csvByteLength'], minimum: 0),
       csvSha256 = _requireDigest(json['csvSha256']),
       deletedKeys = _parseDeletedKeys(json['deletedKeys']),
+      periods = _parsePeriodCoverage(json['periodCoverage']),
       legacyAmbiguousKeys =
           json.containsKey('legacyAmbiguousKeys')
               ? _parseDeletedKeys(json['legacyAmbiguousKeys'])
@@ -500,7 +510,37 @@ class _ManagedState {
   final int csvByteLength;
   final String csvSha256;
   final Set<AiHistoryKey> deletedKeys;
+  final Map<AiHistoryKey, AiPeriodCoverage> periods;
   final Set<AiHistoryKey> legacyAmbiguousKeys;
+}
+
+Map<AiHistoryKey, AiPeriodCoverage> _parsePeriodCoverage(Object? value) {
+  final result = <AiHistoryKey, AiPeriodCoverage>{};
+  final duplicated = <AiHistoryKey>{};
+  if (value is! List) return result;
+  for (final item in value) {
+    if (item is! Map || item['end'] is! String || item['type'] is! String ||
+        item['start'] is! String || item['days'] is! int) continue;
+    final key = normalizeAiHistoryKey(item['end'], item['type']);
+    final String start = item['start'];
+    final int days = item['days'];
+    if (key == null || key.type == 'daily' || key.date != item['end'] ||
+        normalizeAiHistoryKey(start, 'daily')?.date != start ||
+        start.compareTo(_civilDay(_generationPeriodStart(key))) < 0 ||
+        start.compareTo(key.date) > 0 || days < 1) continue;
+    final end = DateTime.parse("${key.date.replaceAll('/', '-')}T00:00:00Z");
+    if (key.type == 'weekly' && end.weekday != DateTime.sunday ||
+        key.type == 'monthly' && end.day != DateTime.utc(end.year, end.month + 1, 0).day) {
+      continue;
+    }
+    final maxDays = end
+        .difference(DateTime.parse("${start.replaceAll('/', '-')}T00:00:00Z")).inDays + 1;
+    if (days > maxDays) continue;
+    if (result.containsKey(key)) duplicated.add(key);
+    result[key] = (start: start, end: key.date, days: days);
+  }
+  result.removeWhere((key, _) => duplicated.contains(key));
+  return result;
 }
 
 String _requireId(Object? value) {

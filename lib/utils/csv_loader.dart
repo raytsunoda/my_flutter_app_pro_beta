@@ -1350,6 +1350,17 @@ class CsvLoader {
     if (trimmed.isEmpty) return;
 
     final source = await _favoriteWordsSource(directory);
+    await _modifyFavorites(
+      source,
+      () => _appendFavoriteWord(source, date, trimmed),
+    );
+  }
+
+  static Future<void> _appendFavoriteWord(
+    File source,
+    DateTime date,
+    String trimmed,
+  ) async {
     await _favoriteWordsBackup(source).exists();
     if (await source.exists()) _parseFavoriteWords(await source.readAsString());
     final file = await getFavoriteWordsFile(directory: source.parent);
@@ -1410,16 +1421,27 @@ class CsvLoader {
   static Future<List<Map<String, String>>> loadFavoriteWords({Directory? directory}) async {
     final file = await _favoriteWordsSource(directory);
     if (!await file.exists()) return [];
-    return _parseFavoriteWords(await file.readAsString());
+    final records = _parseFavoriteWords(await file.readAsString());
+    return records.map((record) => record.fields).toList()
+      ..sort((a, b) => b['createdAt']!.compareTo(a['createdAt']!));
   }
 
-  static List<Map<String, String>> _parseFavoriteWords(String raw) {
-    if (raw.startsWith('\uFEFF')) raw = raw.substring(1);
-    final lines = raw.split('\n');
+  static final _quotedFavoriteText = RegExp(
+    r'"((?:[^"]|"")*)"[ \t]*\r?(?=\n|$)',
+  );
+  static final _favoriteContinuationRow = RegExp(r'\n[^,\n]*T[^,\n]*,[^,\n]+,');
 
-    final items = <Map<String, String>>[];
+  static List<({int start, int end, Map<String, String> fields})>
+      _parseFavoriteWords(String raw) {
+    final items = <({int start, int end, Map<String, String> fields})>[];
 
-    for (final line in lines) {
+    var offset = raw.startsWith('\uFEFF') ? 1 : 0;
+    while (offset < raw.length) {
+      final start = offset;
+      final newline = raw.indexOf('\n', start);
+      final end = newline < 0 ? raw.length : newline;
+      final line = raw.substring(start, end);
+      offset = newline < 0 ? end : end + 1;
       final s = line.trim();
       if (s.isEmpty) continue;
       if (s == 'createdAt,date,text') continue;
@@ -1432,109 +1454,150 @@ class CsvLoader {
 
       final createdAt = s.substring(0, i1).trim();
       final date = s.substring(i1 + 1, i2).trim();
-      final text = s.substring(i2 + 1).trim();
+      var text = s.substring(i2 + 1).trim();
 
       if (!createdAt.contains('T') || date.isEmpty || text.isEmpty) {
         throw const FormatException('Invalid favorites record');
       }
 
-      items.add({
-        'createdAt': createdAt,
-        'date': date,
-        'text': text,
-      });
+      // Only decode a complete CSV field. Preserve legacy raw text otherwise.
+      if (text.startsWith('"')) {
+        final fieldStart =
+            start + line.length - line.trimLeft().length + i2 + 1;
+        final quoted = _quotedFavoriteText.matchAsPrefix(raw, fieldStart);
+        if (quoted != null) {
+          final encoded = quoted.group(1)!;
+          if (_favoriteContinuationRow.hasMatch(encoded)) {
+            throw const FormatException('Ambiguous multiline favorite record');
+          }
+          text = encoded.replaceAll('""', '"');
+          offset = quoted.end == raw.length ? quoted.end : quoted.end + 1;
+        }
+      }
+
+      items.add((
+        start: start,
+        end: offset,
+        fields: {'createdAt': createdAt, 'date': date, 'text': text},
+      ));
     }
 
-    // 新しい順
-    items.sort((a, b) => b['createdAt']!.compareTo(a['createdAt']!));
     return items;
   }
 
+  static final _favoriteWrites = <String>{};
+
+  static Future<void> _modifyFavorites(
+    File file,
+    Future<void> Function() operation,
+  ) async {
+    if (!_favoriteWrites.add(file.path)) {
+      throw const FileSystemException('Favorites update already in progress');
+    }
+    try {
+      await operation();
+    } finally {
+      _favoriteWrites.remove(file.path);
+    }
+  }
+
+  // Utf8Decoder removes an initial BOM. Preserve it in the editable view.
+  static String _favoriteCsvText(List<int> bytes) {
+    final text = utf8.decode(bytes);
+    final hasBom = bytes.length >= 3 &&
+        bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf;
+    return hasBom ? '\uFEFF$text' : text;
+  }
 
   static Future<void> deleteFavoriteWord({
     required String createdAt,
     Directory? directory,
   }) async {
-    final dir = directory ?? await getApplicationDocumentsDirectory();
-    final bak = DataFileBoundary(dir).file('favorite_words.csv.bak');
-    final backupExists = await bak.exists();
-    final file = await _favoriteWordsSource(dir);
-    if (!await file.exists()) return;
-
-    final original = await file.readAsString();
-    _parseFavoriteWords(original);
-    final rawLines = original.replaceAll('\r\n', '\n').split('\n');
-
-    // ヘッダー維持（なければ付ける）
-    const header = 'createdAt,date,text';
-    final hasHeader = rawLines.isNotEmpty && rawLines.first.trim() == header;
-
-    final out = <String>[header];
-    bool removed = false;
-
-    Iterable<String> dataLines = rawLines;
-    if (hasHeader) dataLines = rawLines.skip(1);
-
-    for (final line in dataLines) {
-      final l = line.trimRight();
-      if (l.isEmpty) continue;
-
-      final firstComma = l.indexOf(',');
-      if (firstComma <= 0) {
-        // 壊れた行でも捨てない（そのまま残す）
-        out.add(l);
-        continue;
+    final file = await _favoriteWordsSource(directory);
+    await _modifyFavorites(file, () async {
+      final backup = _favoriteWordsBackup(file);
+      await backup.exists();
+      if (!await file.exists()) return;
+      final bytes = await file.readAsBytes();
+      final original = _favoriteCsvText(bytes);
+      final records = _parseFavoriteWords(original);
+      final ids = records.map((record) => record.fields['createdAt']).toList();
+      if (ids.toSet().length != ids.length) {
+        throw const FormatException('Duplicate favorite record ID');
       }
-
-      final id = l.substring(0, firstComma);
-      if (id == createdAt) {
-        removed = true;
-        continue;
+      final index = ids.indexOf(createdAt);
+      if (index < 0) return;
+      final target = records[index];
+      final edited = original.replaceRange(target.start, target.end, '');
+      final remaining = [...records]..removeAt(index);
+      final parsed = _parseFavoriteWords(edited);
+      if (parsed.length != remaining.length ||
+          !Iterable<int>.generate(parsed.length).every(
+            (i) => mapEquals(parsed[i].fields, remaining[i].fields),
+          )) {
+        throw const FormatException('Favorites boundaries changed after deletion');
       }
-      out.add(l);
-    }
-
-    if (!removed) return;
-
-    final newText = out.join('\n') + '\n';
-
-    // 念のためバックアップ（初回だけ）
-    if (!backupExists) {
-      await bak.writeAsString(original);
-    }
-
-    await file.writeAsString(newText, mode: FileMode.write);
-
-    if (kDebugMode) {
-      debugPrint('[fav] deleted');
-    }
+      await _replaceFavoriteCsv(file, backup, bytes, edited);
+    });
   }
 
-  static Future<void> repairFavoriteWordsCsvIfNeeded({Directory? directory}) async {
-    final dir = directory ?? await getApplicationDocumentsDirectory();
-    final bak = DataFileBoundary(dir).file('favorite_words.csv.bak');
-    final backupExists = await bak.exists();
-    final file = await getFavoriteWordsFile(directory: dir);
-    const header = 'createdAt,date,text';
-    final original = await file.readAsString();
-    // Explicit maintenance may normalize a known layout. Unknown rows are
-    // rejected before changing either the original or its recovery copy.
-    _parseFavoriteWords(original);
-    final body = original.startsWith('\uFEFF') ? original.substring(1) : original;
-    final lines = body.replaceAll('\r\n', '\n').split('\n')
-        .where((line) => line.trim().isNotEmpty)
-        .toList();
-    final hasHeader = lines.isNotEmpty && lines.first.trim() == header;
-    final newText = [header, ...lines.skip(hasHeader ? 1 : 0)].join('\n') + '\n';
-    if (newText == original) return;
+  static Future<void> repairFavoriteWordsCsvIfNeeded({
+    Directory? directory,
+  }) async {
+    final file = await _favoriteWordsSource(directory);
+    await _modifyFavorites(file, () async {
+      final backup = _favoriteWordsBackup(file);
+      await backup.exists();
+      if (!await file.exists()) return;
+      final bytes = await file.readAsBytes();
+      final original = _favoriteCsvText(bytes);
+      _parseFavoriteWords(original);
+      const header = 'createdAt,date,text';
+      final start = original.startsWith('\uFEFF') ? 1 : 0;
+      final newline = original.indexOf('\n', start);
+      final first = original.substring(start, newline < 0 ? null : newline);
+      if (first.trim() == header) return;
+      // Only restore the missing header. Leave all original bytes in place.
+      final edited = original.replaceRange(start, start, '$header\n');
+      await _replaceFavoriteCsv(file, backup, bytes, edited);
+    });
+  }
 
-    if (!backupExists) {
-      await bak.writeAsString(original);
-    }
-    await file.writeAsString(newText, mode: FileMode.write);
-
-    if (kDebugMode) {
-      debugPrint('[fav] repairFavoriteWordsCsvIfNeeded done');
+  static Future<void> _replaceFavoriteCsv(
+    File file,
+    File backup,
+    List<int> original,
+    String edited,
+  ) async {
+    _parseFavoriteWords(edited);
+    final boundary = DataFileBoundary(file.parent);
+    final stage = await boundary
+        .checkDirectory(file.parent.path)
+        .createTemp('.favorites-');
+    final folder = p.basename(stage.path);
+    final replacement = boundary.file('$folder/replacement');
+    final backupCandidate = boundary.file('$folder/original');
+    try {
+      final editedBytes = utf8.encode(edited);
+      await replacement.create(exclusive: true);
+      await replacement.writeAsBytes(editedBytes, flush: true);
+      if (!listEquals(await replacement.readAsBytes(), editedBytes)) {
+        throw const FileSystemException('Unverified favorites replacement');
+      }
+      if (!await backup.exists()) {
+        await backupCandidate.create(exclusive: true);
+        await backupCandidate.writeAsBytes(original, flush: true);
+        if (!listEquals(await backupCandidate.readAsBytes(), original)) {
+          throw const FileSystemException('Favorites backup could not be verified');
+        }
+        if (!await backup.exists()) await backupCandidate.rename(backup.path);
+      }
+      if (!listEquals(await file.readAsBytes(), original)) {
+        throw const FileSystemException('Favorites changed during update');
+      }
+      await replacement.rename(file.path);
+    } finally {
+      await boundary.removeDirectory(stage);
     }
   }
 

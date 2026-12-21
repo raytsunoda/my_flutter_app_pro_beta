@@ -437,7 +437,7 @@
   "reflectionSearchDateRange": "{startDate} – {endDate}",
   "reflectionSearchDatePattern": "MMM d, yyyy",
   "reflectionSearchLoading": "Loading records…",
-  "oneDayMemoSectionTitle": "🌱  Today's note (shared with AI)",
+  "oneDayMemoSectionTitle": "🌱 Today’s note",
 
   "@memoCharCount": {
     "placeholders": {
@@ -497,6 +497,7 @@
   "aiSavedComments": "Saved AI Comments",
   "aiSavedAvailable": "No new AI comments will be generated, but you can still view your saved AI comments.",
   "aiGenerateDaily": "Generate Today’s AI Comment",
+  "aiPeriodRecordedDays": "{days, plural, one{Recorded days: 1} other{Recorded days: {days}}}",
   "aiGenerateWeekly": "Generate a Weekly AI Comment",
   "aiGenerateMonthly": "Generate Last Month’s AI Comment",
   "aiPreviousTitle": "About Previous AI Comments",

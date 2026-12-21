@@ -243,8 +243,10 @@ class AiPrivacyStatus extends StatelessWidget {
   ) {
     final t = AppLocalizations.of(context);
     final state = _state(snapshot);
+    final transportPaused =
+        ManagedAppScope.of(context)?.productionGenerationPaused ?? false;
     if (savedNotice) {
-      return state == _AiPrivacyState.active
+      return state == _AiPrivacyState.active && !transportPaused
           ? const SizedBox.shrink()
           : Text(t.aiSavedAvailable);
     }
@@ -252,6 +254,10 @@ class AiPrivacyStatus extends StatelessWidget {
       _AiPrivacyState.before => (
         t.aiStateBefore,
         settings ? t.aiStateSettingsBeforeInfo : t.aiStateBeforeInfo,
+      ),
+      _AiPrivacyState.active when transportPaused => (
+        t.aiStatePaused,
+        t.aiSavedAvailable,
       ),
       _AiPrivacyState.active => (t.aiStateActive, t.aiStateActiveInfo),
       _AiPrivacyState.declined => (t.aiStateDeclined, t.aiStateDeclinedInfo),

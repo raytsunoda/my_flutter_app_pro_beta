@@ -1,3 +1,5 @@
+import '../services/ai_history_store.dart' show AiPeriodCoverage;
+
 enum ReflectionSource {
   gratitude,
   memo,
@@ -14,6 +16,7 @@ class ReflectionRecord {
   final String text;
   final int? gratitudeNumber;
   final double? happinessScore;
+  final AiPeriodCoverage? aiPeriodCoverage;
 
   /// Index into the daily rows of the same repository snapshot.
   final int? dailyRowIndex;
@@ -25,6 +28,7 @@ class ReflectionRecord {
     required this.text,
     this.gratitudeNumber,
     this.happinessScore,
+    this.aiPeriodCoverage,
     this.dailyRowIndex,
   });
 }

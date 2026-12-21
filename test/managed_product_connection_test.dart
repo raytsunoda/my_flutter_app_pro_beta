@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:awesome_notifications/awesome_notifications.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -9,6 +10,7 @@ import 'package:http/testing.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
 import 'package:my_flutter_app_pro/services/purchase_service.dart';
 import 'package:my_flutter_app_pro/main.dart';
+import 'package:my_flutter_app_pro/main.dart' as entry show main;
 import 'package:my_flutter_app_pro/screens/manual_input_view.dart';
 import 'package:my_flutter_app_pro/screens/ai_comment_history_screen.dart';
 import 'package:my_flutter_app_pro/screens/ai_partner_screen.dart';
@@ -31,6 +33,7 @@ import 'package:my_flutter_app_pro/services/ai_history_store.dart';
 import 'package:my_flutter_app_pro/services/app_theme_controller.dart';
 import 'package:my_flutter_app_pro/services/managed_app_data.dart';
 import 'package:my_flutter_app_pro/services/managed_product_platform.dart';
+import 'package:my_flutter_app_pro/services/notification_service.dart';
 import 'package:my_flutter_app_pro/widgets/paywall_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -68,6 +71,45 @@ Future<bool> _workerRejectsLegacy(String path) async {
 }
 
 void main() {
+  testWidgets('normal main claims Documents first and fails closed', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const documentsChannel = MethodChannel('plugins.flutter.io/path_provider');
+    var documentCalls = 0;
+    final platformCalls = <String>[];
+    messenger.setMockMethodCallHandler(documentsChannel, (call) async {
+      expect(call.method, 'getApplicationDocumentsDirectory');
+      documentCalls++;
+      throw PlatformException(code: 'synthetic_documents_unavailable');
+    });
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      platformCalls.add(call.method);
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(documentsChannel, null);
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+    await entry.main();
+    await tester.pumpAndSettle();
+    expect(documentCalls, 1);
+    expect(platformCalls, contains('SystemChrome.setPreferredOrientations'));
+    expect(find.byType(MyApp), findsNothing);
+    expect(find.byType(NavigationScreen), findsNothing);
+    expect(find.byType(MaterialApp), findsOneWidget);
+  });
+
+  test('an action before managed startup queues only the supported route', () async {
+    SharedPreferences.setMockInitialValues({});
+    final action = ReceivedAction().fromMap({
+      'payload': {'route': '/history', 'tab': 'weekly', 'extra': 'synthetic'},
+    });
+    await NotificationService.onActionReceivedMethod(action);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getKeys(), {'managed_notification_route_v1'});
+    expect(jsonDecode(prefs.getString('managed_notification_route_v1')!),
+        {'route': '/history', 'tab': 'weekly'});
+  });
+
   for (final scenario in ['ordinary', 'migration', 'generation']) {
   final existingDaily = scenario == 'migration';
   final generation = scenario == 'generation';

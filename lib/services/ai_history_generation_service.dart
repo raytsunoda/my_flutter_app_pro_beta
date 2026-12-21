@@ -116,7 +116,9 @@ typedef AiHistoryGenerate =
 
 /// Explicitly injected source of the materials and typed response for a key.
 typedef AiHistoryGenerateFromDaily =
-    Future<AiHistoryDraftOutcome> Function(AiHistoryKey key, List<int> bytes);
+    Future<AiHistoryDraftOutcome> Function(
+      AiHistoryKey key, List<int> bytes, AiPeriodCoverage? period,
+    );
 
 typedef AiHistoryRegenerate =
     Future<AiCommunicationResult> Function(AiHistoryKey key);
@@ -214,19 +216,22 @@ final class AiHistoryGenerationService {
   Future<AiHistoryGenerationResult> ensureDaily(DateTime date) =>
       _ensure(_dateFormat.format(date), 'daily');
 
-  Future<AiHistoryGenerationResult> ensureWeekly(DateTime date) {
+  Future<AiHistoryGenerationResult> ensureWeekly(DateTime date, {bool allowFirstPeriod = true}) {
     final day = DateTime(date.year, date.month, date.day);
     final sunday = DateTime(day.year, day.month, day.day - day.weekday % 7);
-    return _ensure(_dateFormat.format(sunday), 'weekly');
+    return _ensure(_dateFormat.format(sunday), 'weekly', allowFirstPeriod: allowFirstPeriod);
   }
 
-  Future<AiHistoryGenerationResult> ensureMonthly(DateTime date) => _ensure(
+  Future<AiHistoryGenerationResult> ensureMonthly(DateTime date, {bool allowFirstPeriod = true}) => _ensure(
     _dateFormat.format(DateTime(date.year, date.month + 1, 0)),
     'monthly',
+    allowFirstPeriod: allowFirstPeriod,
   );
 
-  Future<AiHistoryGenerationResult> ensurePreviousMonth(DateTime now) =>
-      ensureMonthly(DateTime(now.year, now.month, 0));
+  Future<AiHistoryGenerationResult> ensurePreviousMonth(DateTime now) {
+    final end = DateTime(now.year, now.month, 0);
+    return _ensure(_dateFormat.format(end), 'monthly', allowFirstPeriod: false);
+  }
 
   Future<int> backfill(
     String type,
@@ -236,12 +241,14 @@ final class AiHistoryGenerationService {
     final request = _request();
     final ensure = switch (type) {
       'daily' => ensureDaily,
-      'weekly' => ensureWeekly,
-      'monthly' => ensureMonthly,
+      'weekly' => (DateTime date) => ensureWeekly(date, allowFirstPeriod: false),
+      'monthly' => (DateTime date) => ensureMonthly(date, allowFirstPeriod: false),
       _ => throw ArgumentError.value(type, 'type'),
     };
     var added = 0;
+    final firstPeriod = await _writer.firstPeriodKey(type);
     for (final date in dates) {
+      if (firstPeriod?.date == _dateFormat.format(date)) continue;
       final result = await request.run(() => ensure(date), managed: true);
       if (result.newlyCommitted) added++;
       onResult?.call(result);
@@ -509,7 +516,9 @@ final class AiHistoryGenerationService {
     newlyCommitted: newlyCommitted,
   );
 
-  Future<AiHistoryGenerationResult> _ensure(String date, String type) async {
+  Future<AiHistoryGenerationResult> _ensure(
+    String date, String type, {bool allowFirstPeriod = true}
+  ) async {
     final request = _request();
     final key = (date: date, type: type);
     if (request.stop case final reason?) {
@@ -539,6 +548,9 @@ final class AiHistoryGenerationService {
     if (request.stop case final reason?)
       return AiHistoryGenerationResult.consentDenied(reason);
     final area = _area!;
+    if (!allowFirstPeriod && await _writer.firstPeriodKey(type) == key) {
+      return const AiHistoryGenerationResult(AiHistoryGenerationStatus.generationHeld);
+    }
     final flightKey = (key, request.sharingKey);
     final inFlight = area.inFlight[flightKey];
     if (inFlight != null) {
@@ -634,7 +646,7 @@ final class AiHistoryGenerationService {
         );
       }
       Future<AiHistoryDraftOutcome?> generate() =>
-          fromDaily == null ? _generate(key) : fromDaily(key, bytes!);
+          fromDaily == null ? _generate(key) : fromDaily(key, bytes!, ticket.period);
 
       // The Writer has released the queue before this callback is invoked.
       final AiHistoryDraftOutcome? draft;

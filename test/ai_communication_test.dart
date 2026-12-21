@@ -7,9 +7,97 @@ import 'package:http/testing.dart';
 import 'package:my_flutter_app_pro/services/ai_communication.dart';
 
 const _url = 'https://synthetic.invalid/comment';
+const _sampleRequestId = '00000000-0000-4000-8000-000000000000';
+final _uuidV4 = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+);
 String _identity(String text) => text;
 
 void main() {
+  for (final kind in ['daily', 'weekly', 'monthly']) {
+    for (final language in ['ja', 'en']) {
+      for (final delta in [-1, 0, 1]) {
+        test('schema 2 $kind $language: UTF-8 limit offset $delta', () async {
+          const limit = 112 * 1024;
+          final seed =
+              List.filled(
+                1000,
+                language == 'ja' ? '記録😀"\\\n' : 'Note "quoted"\\\n',
+              ).join();
+          final payload = <String, Object>{
+            'requestSchemaVersion': 2,
+            'requestId': _sampleRequestId,
+            'kind': kind,
+            'languageCode': language,
+            'prompt': seed,
+            if (kind == 'daily') 'aiPolicyVersion': 2,
+          };
+          final padding =
+              limit + delta - utf8.encode(jsonEncode(payload)).length;
+          payload['prompt'] = seed + List.filled(padding, 'x').join();
+          final send =
+              kind == 'daily' ? AiCommunication.daily : AiCommunication.period;
+          var calls = 0;
+          final result = await runWithTestAiClient(
+            () => send(
+              _url,
+              {
+                ...payload,
+                'requestSchemaVersion': 'ignored',
+                'name': 'local only',
+                'callName': 'local only',
+                'unexpected': true,
+              },
+              formatComment: _identity,
+              useSchemaV2: true,
+            ),
+            () => MockClient((request) async {
+              calls++;
+              expect(request.bodyBytes.length, limit + delta);
+              final json = jsonDecode(utf8.decode(request.bodyBytes)) as Map;
+              final requestId = json['requestId'];
+              expect(requestId, matches(_uuidV4));
+              expect(requestId, isNot(_sampleRequestId));
+              expect(json, {...payload, 'requestId': requestId});
+              expect(json['requestSchemaVersion'], isA<int>());
+              return http.Response('{"comment":"fixture"}', 200);
+            }),
+          );
+          expect(calls, delta > 0 ? 0 : 1);
+          expect(
+            result.runtimeType,
+            delta > 0 ? AiCommunicationRequestTooLarge : AiCommunicationSuccess,
+          );
+        });
+      }
+    }
+  }
+
+  test('separate operations on the same payload get distinct IDs', () async {
+    final ids = <String>[];
+    const body = {'kind': 'daily', 'languageCode': 'ja', 'prompt': 'Synthetic'};
+    await runWithTestAiClient(() async {
+      for (final expected in [AiCommunicationHttpError, AiCommunicationSuccess]) {
+        final result = await AiCommunication.daily(
+          _url,
+          body,
+          formatComment: _identity,
+          useSchemaV2: true,
+        );
+        expect(result.runtimeType, expected);
+      }
+    }, () => MockClient((request) async {
+      final json = jsonDecode(request.body) as Map;
+      expect(json['requestId'], matches(_uuidV4));
+      ids.add(json['requestId'] as String);
+      return ids.length == 1
+          ? http.Response('', 503)
+          : http.Response('{"comment":"fixture"}', 200);
+    }));
+    expect(ids, hasLength(2));
+    expect(ids.toSet(), hasLength(2));
+  });
+
   const cases = <(String, Object?, Type, String?)>[
     ('comment', {'comment': '  合成コメント  '}, AiCommunicationSuccess, '合成コメント'),
     (
@@ -89,6 +177,8 @@ void main() {
   }
 
   for (final (status, body) in [
+    (500, '{"error":"openai_failed","status":429}'),
+    (503, '{"error":"ai_temporarily_unavailable"}'),
     (504, '{"error":"upstream_timeout"}'),
     (504, '<html>synthetic</html>'),
     (429, 'synthetic'),
@@ -153,7 +243,7 @@ void main() {
       final result = runWithTestAiClient(
         () => AiCommunication.daily(_url, {
           'kind': 'daily',
-        }, formatComment: _identity),
+        }, formatComment: _identity, useSchemaV2: true),
         () => MockClient((_) async {
           sends++;
           if (lastTimesOut)
@@ -184,15 +274,55 @@ void main() {
     });
 
     for (final kind in ['weekly', 'monthly']) {
+      testWidgets('$kind single POST, timeout=$lastTimesOut', (tester) async {
+        var sends = 0;
+        final result = runWithTestAiClient(
+          () => AiCommunication.period(
+            _url,
+            {'kind': kind},
+            formatComment: _identity,
+            retryOnException: false,
+            useSchemaV2: true,
+          ),
+          () => MockClient((_) async {
+            sends++;
+            if (lastTimesOut) {
+              await Future<void>.delayed(const Duration(seconds: 13));
+            }
+            throw http.ClientException('synthetic');
+          }),
+        );
+        var completed = false;
+        result.then((_) => completed = true);
+        await tester.pump();
+        if (lastTimesOut) {
+          await tester.pump(const Duration(seconds: 11));
+          expect(completed, isFalse);
+          await tester.pump(const Duration(seconds: 1));
+        }
+        expect(completed, isTrue);
+        expect(
+          await result,
+          lastTimesOut
+              ? isA<AiCommunicationTimeout>()
+              : isA<AiCommunicationNetworkError>(),
+        );
+        await tester.pump(const Duration(seconds: 2));
+        expect(sends, 1);
+      });
+
       testWidgets(
         '$kind retries at 400/800 ms and reports final failure timeout=$lastTimesOut',
         (tester) async {
           var sends = 0;
+          final bodies = <Object?>[];
           final result = runWithTestAiClient(
             () => AiCommunication.period(_url, {
               'kind': kind,
+              'requestId': _sampleRequestId,
             }, formatComment: _identity),
-            () => MockClient((_) async {
+            () => MockClient((request) async {
+              bodies.add(jsonDecode(request.body));
               if (++sends == 3 && lastTimesOut) {
                 await Future<void>.delayed(const Duration(seconds: 13));
               }
@@ -227,9 +357,64 @@ void main() {
           }
           await expected;
           expect(sends, 3);
+          expect(bodies, List.filled(3, {'kind': kind}));
           if (lastTimesOut) await tester.pump(const Duration(seconds: 1));
         },
       );
+    }
+  }
+
+  for (final kind in ['weekly', 'monthly']) {
+    for (final offset in [-1, 0, 1]) {
+      testWidgets('$kind successful reply at 12s + ${offset}ms', (
+        tester,
+      ) async {
+        var posts = 0;
+        var formats = 0;
+        AiCommunicationResult? outcome;
+        final result = runWithTestAiClient(
+          () => AiCommunication.period(
+            _url,
+            {'kind': kind},
+            useSchemaV2: true,
+            retryOnException: false,
+            formatComment: (comment) {
+              formats++;
+              return comment;
+            },
+          ),
+          () => MockClient((_) async {
+            posts++;
+            await Future<void>.delayed(Duration(milliseconds: 12000 + offset));
+            return http.Response('{"comment":"Synthetic reply"}', 200);
+          }),
+        );
+        result.then((value) => outcome = value);
+        await tester.pump(const Duration(milliseconds: 11998));
+        expect(posts, 1);
+        expect(outcome, isNull);
+        await tester.pump(const Duration(milliseconds: 1));
+        if (offset == -1) {
+          expect(outcome, isA<AiCommunicationSuccess>());
+        } else {
+          expect(outcome, isNull);
+        }
+        await tester.pump(const Duration(milliseconds: 1));
+        if (offset == 0) {
+          // At an equal deadline the first delivered completion wins.
+          expect(
+            outcome,
+            anyOf(isA<AiCommunicationSuccess>(), isA<AiCommunicationTimeout>()),
+          );
+        } else if (offset == 1) {
+          expect(outcome, isA<AiCommunicationTimeout>());
+        }
+        final atDeadline = outcome;
+        await tester.pump(const Duration(seconds: 2));
+        expect(await result, same(atDeadline));
+        expect(posts, 1);
+        expect(formats, atDeadline is AiCommunicationSuccess ? 1 : 0);
+      });
     }
   }
 }

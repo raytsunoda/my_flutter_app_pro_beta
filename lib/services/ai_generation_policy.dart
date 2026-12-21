@@ -5,6 +5,9 @@ enum AiGenerationEligibility { allowed, saved, held, notReady, unavailable }
 
 const _inputEvidenceFile = 'ai_comment_log_input_evidence.json';
 const _pendingInputEvidenceFile = 'ai_comment_log_input_evidence_pending';
+const _firstDayInputFile = 'ai_comment_log_input_evidence_first_day';
+
+typedef AiPeriodCoverage = ({String start, String end, int days});
 
 String _civilDay(DateTime time) =>
     '${time.year.toString().padLeft(4, '0')}/'
@@ -63,9 +66,42 @@ class _GenerationBoundary {
 }
 
 class _InputEvidence {
-  const _InputEvidence(this.id, this.dates);
+  const _InputEvidence(this.id, this.dates, this.firstDayClaim, [this.period]);
   final String id;
   final Set<String> dates;
+  final String? firstDayClaim;
+  final AiPeriodCoverage? period;
+}
+
+Map<String, Object> _firstDayIdentity(AiHistorySnapshot snapshot) => {
+  'managementId': snapshot.inspection.managementId!,
+  'boundary': snapshot._generationBoundary!.digest,
+  'day': snapshot._generationBoundary!.day,
+  'generation': snapshot._generationBoundary!.generation,
+};
+
+Future<Map<String, dynamic>?> _readFirstDayState(
+  AiHistoryStore store,
+  AiHistorySnapshot snapshot,
+) async {
+  if (snapshot._generationBoundary == null ||
+      snapshot.inspection.status != AiHistoryStatus.managed) {
+    return null;
+  }
+  try {
+    final bytes = (await store._readFile(_firstDayInputFile)).bytes;
+    if (bytes == null) return null;
+    final state = _decodeState(bytes);
+    final identity = _firstDayIdentity(snapshot);
+    if (state.length != identity.length + 1 ||
+        !identity.entries.every((entry) => state[entry.key] == entry.value)) {
+      return null;
+    }
+    if (state['armed'] != true) _requireId(state['claim']);
+    return state;
+  } on FormatException {
+    return null;
+  }
 }
 
 Future<_GenerationBoundary> _deriveGenerationBoundary(
@@ -196,7 +232,11 @@ Future<_InputEvidence?> _readInputEvidence(
           (date) => date is! String || _normalizeDailyDate(date) != date,
         ))
       return null;
-    return _InputEvidence(id, dates.cast<String>().toSet());
+    final claim =
+        json.containsKey('firstDayClaim')
+            ? _requireId(json['firstDayClaim'])
+            : null;
+    return _InputEvidence(id, dates.cast<String>().toSet(), claim);
   } on FormatException {
     return null;
   }
@@ -217,6 +257,16 @@ bool _withinGenerationBoundary(_GenerationBoundary boundary, AiHistoryKey key) {
       (key.type == 'daily' || start.compareTo(boundary.day) > 0);
 }
 
+AiHistoryKey? _initialPeriodKey(_GenerationBoundary boundary, String type) {
+  final day = DateTime.parse(boundary.day.replaceAll('/', '-'));
+  final end = switch (type) {
+    'weekly' => DateTime(day.year, day.month, day.day + (7 - day.weekday)),
+    'monthly' => DateTime(day.year, day.month + 1, 0),
+    _ => null,
+  };
+  return end == null ? null : (date: _civilDay(end), type: type);
+}
+
 Future<_InputEvidence?> _eligibleInput(
   AiHistoryStore store,
   AiHistorySnapshot snapshot,
@@ -224,11 +274,16 @@ Future<_InputEvidence?> _eligibleInput(
   List<int>? dailyBytes,
 }) async {
   final boundary = snapshot._generationBoundary;
-  if (boundary == null || !_withinGenerationBoundary(boundary, key))
-    return null;
+  if (boundary == null || boundary.futureConflict) return null;
+  final withinBoundary = _withinGenerationBoundary(boundary, key);
+  final firstDay = key.type == 'daily' && key.date == boundary.day;
+  final initialPeriod = key == _initialPeriodKey(boundary, key.type) &&
+      await _readFirstDayState(store, snapshot) != null;
+  if (!withinBoundary && !firstDay && !initialPeriod) return null;
   final end = DateTime.parse(key.date.replaceAll('/', '-'));
   final start = _civilDay(_generationPeriodStart(key));
   final today = _civilDay(store.generationClock!());
+  if (initialPeriod && key.date.compareTo(today) >= 0) return null;
   if (key.date.compareTo(today) > 0 ||
       key.type == 'weekly' &&
           (end.weekday != DateTime.sunday || key.date == today) ||
@@ -241,7 +296,32 @@ Future<_InputEvidence?> _eligibleInput(
       (await store._readFile(DailyAiDeletionService.dailyFile)).bytes;
   final evidence = await _readInputEvidence(store, snapshot, daily);
   if (evidence == null || daily == null) return null;
+  if (!withinBoundary && firstDay) {
+    final state = await _readFirstDayState(store, snapshot);
+    if (evidence.firstDayClaim == null ||
+        state?['claim'] != evidence.firstDayClaim) {
+      return null;
+    }
+  }
   try {
+    if (initialPeriod) {
+      final state = await _readFirstDayState(store, snapshot);
+      if (state == null) return null;
+      final rows = _dailyEvidenceRows(daily);
+      final selected = rows.keys.where((day) =>
+          day.compareTo(boundary.day) >= 0 &&
+          day.compareTo(key.date) <= 0 &&
+          evidence.dates.contains(day) &&
+          (day != boundary.day ||
+              (evidence.firstDayClaim != null && state['claim'] == evidence.firstDayClaim))).toSet();
+      if (selected.any((day) => rows[day]!.length != 1)) return null;
+      selected.removeWhere((day) =>
+          !(jsonDecode(rows[day]!.single) as List).skip(1)
+              .any((value) => value.toString().trim().isNotEmpty));
+      if (selected.isEmpty) return null;
+      return _InputEvidence(evidence.id, selected, evidence.firstDayClaim,
+          (start: boundary.day, end: key.date, days: selected.length));
+    }
     final dates = _dailySelection(daily, const {}).dates.where(
       (date) => date.compareTo(start) >= 0 && date.compareTo(key.date) <= 0,
     );
