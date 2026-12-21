@@ -372,3 +372,17 @@ E-4では、呼び名の外部送信を除去し、送信・再試行・保存�
 - 日英のWidgetテスト各1件で、初回週月の締め前と解禁日の表示、後日の履歴操作、初回同意と再起動後の利用確認、偽HTTPでの生成・保存、履歴と検索の期間・記録日数、再起動後の表示、削除後の非表示・操作抑止、旧CSVコメントの閲覧・削除を確認した。月次通信中に対象入力を変更し、遅延本文を保存せず、再度の明示操作で当該期間を保存することも確認した。Proを備えた隔離構成を使用し、非Proの導線は既存の製品回帰結果を参照した。
 - Widgetテストで生成資格と履歴表示が別の時計を参照する差を検出した。管理済み画面では週次・月次の表示判定にも管理構成の時計を渡した。旧呼び出しの既定日時、管理形式、削除・復旧と通信契約は変更していない。内部の切替名は `useSchemaV2`、送信JSONのキーは `requestSchemaVersion`、値は数値 `2`。D-7の記録と保存済みD-7b-3のWix候補に一致する。`schemaVersion` は送信キーとして使用しない。
 - 最終選択実行14件合格、失敗・スキップ0件。修正前と途中の再実行は同じケースのため加算しない。復旧中の偽上流追加要求0件、実HTTP0件。実プロセスの強制終了、電源断、OSバックアップの一式復元、実機・シミュレータ、公開済みWixコードとの直接照合、全件回帰は今回未実施。iPhone 16 Plusの恒久除外、通常構成の通信遮断、Wix専門チーム回答待ち、H3本番導入・正式月間送信枠・本番公開の保留を維持する。
+
+## Production AI gateway connection — 2026-12-21
+
+- Wix production version 2188 deployed at 100%.
+- One approved synthetic live AI request succeeded (HTTP 200).
+- Production transport connected with Pro and consent safeguards.
+- Production endpoint: https://www.happiness-h3.com/_functions/ai_comment
+- Production connection checkpoint: 5fe89c3.
+- Targeted automated tests: 53 passed.
+- Full automated test suite: 610 passed.
+- Static analysis: 0 errors, 126 warnings, 13 info; unchanged.
+- Earlier production transport hold is superseded by this checkpoint.
+- iOS simulator validation and release archive remain pending.
+- No personal device data or additional paid AI requests are authorized for capture work.
