@@ -1707,8 +1707,8 @@ void main() {
       final data = first.data!;
       final consent = data.consent!;
       expect(data.platformAccess, ManagedPlatformAccess.production);
-      expect(data.productionGenerationPaused, isTrue);
-      expect(data.verifiedGenerationConnected, isFalse);
+      expect(data.productionGenerationPaused, isFalse);
+      expect(data.verifiedGenerationConnected, isTrue);
       expect(consent.usesIsolatedStore, isFalse);
       expect(consent.snapshot.record?.changeId, savedConsent.changeId);
       expect(consent.issueToken(), isNull);
@@ -1722,10 +1722,8 @@ void main() {
           await consent.confirmUse(confirmed: true);
           expect(consent.issueToken(), isNotNull);
           expect(
-            await data.withGeneration(
-              (_) => fail('Generation must stay paused'),
-            ),
-            isNull,
+            await data.generationEligibility('2024/03/01', 'daily'),
+            isNot(AiGenerationEligibility.allowed),
           );
           final saved = await data.daily.saveDaily((bytes) => bytes);
           expect(saved.committed, isTrue);

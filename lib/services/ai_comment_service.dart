@@ -189,7 +189,7 @@ class AiCommentService {
   // App Store ビルドでも確実に動くように本番URLをデフォルト埋め込み
     static const _aiEndpoint = String.fromEnvironment(
       'AI_PROXY_URL',
-      defaultValue: 'https://happiness-h3.com/_functions/ai_comment',
+      defaultValue: 'https://www.happiness-h3.com/_functions/ai_comment',
     );
 
 

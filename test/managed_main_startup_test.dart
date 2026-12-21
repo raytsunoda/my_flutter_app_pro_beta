@@ -49,7 +49,8 @@ void main() {
           expect(startup.dailyState, ManagedDailyFileState.missing);
           expect(startup.historyAfter?.status, AiHistoryStatus.managed);
           expect(startup.data, same(data));
-          expect(data.productionGenerationPaused, isTrue);
+          expect(data.productionGenerationPaused, isFalse);
+          expect(data.verifiedGenerationConnected, isTrue);
           expect(await LegacyDataBoundary.managed(area), isTrue);
           final day = DateFormat('yyyy/MM/dd').format(data.now());
           final row = [day, ...List.filled(16, ''), 'Synthetic first entry'];

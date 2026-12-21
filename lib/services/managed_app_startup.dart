@@ -79,8 +79,8 @@ Future<ManagedStartupResult> _openProductionArea() async {
     allowFirstDayArming: noPriorSettings,
     generationPro: () => PurchaseService.I.isProEffective,
     localName: UserPrefs.getDisplayName,
-    // H3 release prerequisites are pending. Only isolated startup can supply
-    // a transport until generation is approved for normal use.
+    // H3 production gateway is available.
+    generationClient: () => http.Client(),
   );
 }
 
