@@ -110,6 +110,46 @@ void main() {
         {'route': '/history', 'tab': 'weekly'});
   });
 
+  test('managed reminder payloads retain their intended destinations', () async {
+    final cases = <Map<String, Object>>[
+      {
+        'payload': NotificationService.morningReminderPayload,
+        'expected': {'route': '/nav', 'tab': 'input'},
+      },
+      {
+        'payload': NotificationService.eveningReminderPayload,
+        'expected': {'route': '/nav', 'tab': 'tips'},
+      },
+      {
+        'payload': {'route': '/history', 'tab': 'weekly'},
+        'expected': {'route': '/history', 'tab': 'weekly'},
+      },
+      {
+        'payload': {'route': '/history', 'tab': 'monthly'},
+        'expected': {'route': '/history', 'tab': 'monthly'},
+      },
+      {
+        'payload': {'route': '/unknown'},
+        'expected': {'route': '/'},
+      },
+    ];
+
+    for (final entry in cases) {
+      SharedPreferences.setMockInitialValues({});
+      final action = ReceivedAction().fromMap({
+        'payload': entry['payload'],
+      });
+
+      await NotificationService.onActionReceivedMethod(action);
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        jsonDecode(prefs.getString('managed_notification_route_v1')!),
+        entry['expected'],
+      );
+    }
+  });
+
   for (final scenario in ['ordinary', 'migration', 'generation']) {
   final existingDaily = scenario == 'migration';
   final generation = scenario == 'generation';
@@ -172,6 +212,10 @@ void main() {
     final navigator = GlobalKey<NavigatorState>();
     final platform = ManagedProductPlatform(
       preferences: () async => prefs,
+      appVersion: () async {
+        if (existingDaily) throw StateError('synthetic version unavailable');
+        return 'v9.8.7 (654)';
+      },
       theme: AppThemeController(preferences: () async => prefs),
       purchases: ProductPurchases(
         hasPro: hasPro,
@@ -271,6 +315,10 @@ void main() {
         'managed-start', 'purchase-init', 'notification-init', 'cold-route', 'schedule:true',
       ]);
       expect(theme.isDark, isTrue);
+      expect(
+        find.text('v9.8.7 (654)', skipOffstage: false),
+        existingDaily ? findsNothing : findsOneWidget,
+      );
       if (!generation) expect(originalFavorites.readAsBytesSync(), favoritesBefore);
       expect(prefs.getString('display_name'), 'Synthetic address');
       expect(prefs.getInt('morning_hour'), 8);
@@ -481,13 +529,15 @@ void main() {
       }
 
       await tester.runAsync(() async {
-        navigator.currentState!.push(MaterialPageRoute<void>(
-          builder: (_) => const ManualInputView(csvData: null, selectedRow: null),
-        ));
+        navigator.currentState!.pushNamed('/managed-input');
         await tester.pumpAndSettle();
       });
       final manual = find.byType(ManualInputView);
       await pumpUntilVisible(tester, manual);
+      final inputLabels = AppLocalizations.of(tester.element(manual));
+      expect(find.text(inputLabels.selectDateLabel), findsOneWidget);
+      expect(find.text(inputLabels.noDataPleaseInput), findsNothing);
+      expect(find.byType(TextField), findsWidgets);
       final dynamic state = tester.state(manual);
       expect(state.memoController.text, 'synthetic persistent draft');
       await tester.runAsync(() async { await state.saveEntry(); });

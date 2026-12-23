@@ -57,20 +57,15 @@ class NotificationScheduler {
       time: TimeOfDay(hour: h, minute: m),
       title: _tx(appLocaleCode, ja: 'おはようございます☀️', en: 'Good morning ☀️'),
       body: _tx(appLocaleCode, ja: '今日の記録✏️をつけましょう', en: 'Let’s log today ✏️'),
-      payload: const {
-        'navigate': 'nav',
-        'target': 'input',
-      },
+      payload: NotificationService.morningReminderPayload,
     );
   }
 
-  /// ✅ 夕（日本語=tips / 英語=home）
+  /// ✅ 夕（日本語・英語ともにTipsへ）
   static Future<void> scheduleEveningReminder({required String appLocaleCode}) async {
     final prefs = await SharedPreferences.getInstance();
     final h = prefs.getInt('evening_hour') ?? 20;
     final m = prefs.getInt('evening_minute') ?? 0;
-
-    final target = _isJaByCode(appLocaleCode) ? 'tips' : 'home';
 
     await _scheduleDailyAt(
       id: 2,
@@ -81,10 +76,7 @@ class NotificationScheduler {
         ja: '気持ちを整えるヒント💡をチェックしてみませんか？',
         en: 'Want a quick tip to unwind? 💡',
       ),
-      payload: {
-        'navigate': 'nav',
-        'target': target,
-      },
+      payload: NotificationService.eveningReminderPayload,
     );
   }
 

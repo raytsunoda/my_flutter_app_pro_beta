@@ -1,4 +1,5 @@
 import 'package:file_picker/file_picker.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
@@ -26,10 +27,15 @@ final class ManagedProductPlatform {
     required this.shareDaily,
     required this.shareAi,
     required this.openLink,
+    this.appVersion,
   });
 
   factory ManagedProductPlatform.production() => ManagedProductPlatform(
     preferences: SharedPreferences.getInstance,
+    appVersion: () async {
+      final info = await PackageInfo.fromPlatform();
+      return 'v${info.version} (${info.buildNumber})';
+    },
     theme: AppThemeController.instance,
     purchases: ProductPurchases.normal(),
     initializeNotifications: NotificationService.initManaged,
@@ -66,6 +72,7 @@ final class ManagedProductPlatform {
   );
 
   final Future<SharedPreferences> Function() preferences;
+  final Future<String> Function()? appVersion;
   final AppThemeController theme;
   final ProductPurchases purchases;
   final Future<void> Function(GlobalKey<NavigatorState>) initializeNotifications;

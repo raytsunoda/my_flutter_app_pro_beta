@@ -51,6 +51,10 @@ class _HomeScreenState extends State<HomeScreen> {
       _isPro = platform?.purchases.isPro() ?? managed.isPro();
       _showProBanner = false;
       if (platform != null) {
+        final readVersion = platform.appVersion;
+        if (readVersion != null) {
+          _loadVersion(readVersion: readVersion);
+        }
         platform.preferences().then((prefs) {
           if (!mounted || !identical(platform, ManagedProductScope.of(context)?.platform)) return;
           setState(() => _showProBanner = !(prefs.getBool('dismiss_pro_banner') ?? false));
@@ -107,13 +111,23 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
 
-  Future<void> _loadVersion() async {
-    final info = await PackageInfo.fromPlatform();
-    if (!mounted) return;
+  Future<void> _loadVersion({
+    Future<String> Function()? readVersion,
+  }) async {
+    try {
+      final String version;
+      if (readVersion != null) {
+        version = await readVersion();
+      } else {
+        final info = await PackageInfo.fromPlatform();
+        version = 'v${info.version} (${info.buildNumber})';
+      }
 
-    setState(() {
-      _versionText = 'v${info.version} (${info.buildNumber})';
-    });
+      if (!mounted) return;
+      setState(() => _versionText = version);
+    } catch (_) {
+      debugPrint('[home] version_read_failed');
+    }
   }
 
 

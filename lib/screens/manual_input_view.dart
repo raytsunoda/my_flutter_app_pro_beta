@@ -606,7 +606,8 @@ class _ManualInputViewState extends State<ManualInputView> {
 
     final dateStr = DateFormat('yyyy/MM/dd').format(selectedDate);
 
-    if (widget.csvData == null || widget.csvData!.length <= 1) {
+    if (ManagedAppScope.of(context) == null &&
+        (widget.csvData == null || widget.csvData!.length <= 1)) {
       return Scaffold(
         //appBar: AppBar(title: const Text('📝 毎日の入力画面')),
         appBar: AppBar(title: Text('📝 ${t.dailyInputTitle}')),

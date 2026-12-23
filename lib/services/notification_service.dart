@@ -95,6 +95,16 @@ class NotificationService {
 
 
   /// 初期化：**runApp の前**に1度だけ呼び出す
+  static const morningReminderPayload = <String, String>{
+    'navigate': 'nav',
+    'target': 'input',
+  };
+
+  static const eveningReminderPayload = <String, String>{
+    'navigate': 'nav',
+    'target': 'tips',
+  };
+
   static const _routePortName = 'h3-managed-notification-route';
   static const _queuedRouteKey = 'managed_notification_route_v1';
   static RawReceivePort? _managedRoutePort;
@@ -780,7 +790,7 @@ class NotificationService {
       titleEn: '[TEST] Time to log your day',
       bodyJa: 'タップして「毎日の入力」へ',
       bodyEn: 'Tap to open Daily Input',
-      payload: {'route': '/daily_input'},
+      payload: morningReminderPayload,
     );
   }
 
@@ -793,7 +803,7 @@ class NotificationService {
       titleEn: '[TEST] Check a tip/quote',
       bodyJa: 'タップして開きます',
       bodyEn: 'Tap to open',
-      payload: {'route': '/home'}, // 迷う場合は home に着地が安全
+      payload: eveningReminderPayload,
     );
   }
 
